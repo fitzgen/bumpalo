@@ -384,3 +384,48 @@ fn panic_in_retain_mut() {
     let count = DROP_COUNT.load(Ordering::SeqCst);
     assert_eq!(count, 3);
 }
+
+#[test]
+fn drain_filter_panic_in_next_preserves_and_drops_all_elements() {
+    use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    struct Tracked(usize);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let bump = Bump::new();
+    let mut v: Vec<Tracked> = Vec::new_in(&bump);
+    v.push(Tracked(1));
+    v.push(Tracked(2));
+    v.push(Tracked(3));
+
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut iter = v.drain_filter(|x| {
+            if x.0 == 1 {
+                true
+            } else if x.0 == 2 {
+                panic!()
+            } else {
+                false
+            }
+        });
+        assert_eq!(iter.next().unwrap().0, 1);
+        let _ = iter.next();
+    }));
+    assert!(result.is_err());
+
+    // Element 1 was yielded and dropped; elements 2 and 3 must remain in `v`.
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].0, 2);
+    assert_eq!(v[1].0, 3);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
+
+    drop(v);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 3);
+}
