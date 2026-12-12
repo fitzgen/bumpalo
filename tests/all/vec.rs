@@ -294,7 +294,9 @@ fn panic_in_drain_filter() {
     assert!(result.is_err());
 
     let count = DROP_COUNT.load(Ordering::SeqCst);
-    assert_eq!(count, 2);
+    // All three elements (drained `1`, panicked-on `2`, and remaining `3`)
+    // must be dropped rather than leaking `2`.
+    assert_eq!(count, 3);
 }
 
 #[cfg(feature = "std")]
@@ -385,6 +387,7 @@ fn panic_in_retain_mut() {
     assert_eq!(count, 3);
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn drain_filter_panic_in_next_preserves_and_drops_all_elements() {
     use std::panic::AssertUnwindSafe;
