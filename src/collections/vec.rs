@@ -1186,14 +1186,22 @@ impl<'bump, T: 'bump> Vec<'bump, T> {
     /// ```
     #[inline]
     pub fn swap_remove(&mut self, index: usize) -> T {
+        let len = self.len();
+        if index >= len {
+            panic!(
+                "swap_remove index (is {}) should be < len (is {})",
+                index, len
+            );
+        }
         unsafe {
             // We replace self[index] with the last element. Note that if the
-            // bounds check on hole succeeds there must be a last element (which
+            // bounds check above succeeds there must be a last element (which
             // can be self[index] itself).
-            let hole: *mut T = &mut self[index];
-            let last = ptr::read(self.get_unchecked(self.len - 1));
-            self.len -= 1;
-            ptr::replace(hole, last)
+            let value = ptr::read(self.as_ptr().add(index));
+            let base_ptr = self.as_mut_ptr();
+            ptr::copy(base_ptr.add(len - 1), base_ptr.add(index), 1);
+            self.set_len(len - 1);
+            value
         }
     }
 
@@ -1364,6 +1372,7 @@ impl<'bump, T: 'bump> Vec<'bump, T> {
             write: 0,
             old_len,
             pred: filter,
+            panic_flag: false,
         }
     }
 
@@ -2916,6 +2925,9 @@ where
     write: usize,
     // The original length.
     old_len: usize,
+    // Set to true while invoking `pred` so `Drop` will not invoke `pred` again
+    // during unwinding.
+    panic_flag: bool,
 }
 
 impl<'a, 'bump, T, F> Iterator for DrainFilter<'a, 'bump, T, F>
@@ -2928,17 +2940,21 @@ where
         debug_assert_eq!(self.vec.len(), 0);
         debug_assert!(self.write <= self.idx);
         unsafe {
+            let base = self.vec.as_mut_ptr();
             while self.idx != self.old_len {
                 let i = self.idx;
+                self.panic_flag = true;
+                let drained = (self.pred)(&mut *base.add(i));
+                self.panic_flag = false;
+                // Update the index *after* the predicate is called. If the
+                // index is updated prior and the predicate panics, the element
+                // at this index would be skipped and leaked by BackshiftOnDrop.
                 self.idx += 1;
-                let v = slice::from_raw_parts_mut(self.vec.as_mut_ptr(), self.old_len);
-                if (self.pred)(&mut v[i]) {
-                    return Some(ptr::read(&v[i]));
+                if drained {
+                    return Some(ptr::read(base.add(i)));
                 } else {
                     if i != self.write {
-                        let src: *const T = &v[i];
-                        let dst: *mut T = &mut v[self.write];
-                        ptr::copy_nonoverlapping(src, dst, 1);
+                        ptr::copy_nonoverlapping(base.add(i), base.add(self.write), 1);
                     }
                     self.write += 1;
                 }
@@ -2986,21 +3002,21 @@ where
             old_len: self.old_len,
         };
 
-        unsafe {
-            while guard.idx < guard.old_len {
-                let i = guard.idx;
-                let v = slice::from_raw_parts_mut(guard.vec.as_mut_ptr(), guard.old_len);
-                let drained = (self.pred)(&mut v[i]);
-                guard.idx += 1;
-                if drained {
-                    ptr::drop_in_place(&mut v[i]);
-                } else {
-                    if i != guard.write {
-                        let src: *const T = &v[i];
-                        let dst: *mut T = &mut v[guard.write];
-                        ptr::copy_nonoverlapping(src, dst, 1);
+        if !self.panic_flag {
+            unsafe {
+                let base = guard.vec.as_mut_ptr();
+                while guard.idx < guard.old_len {
+                    let i = guard.idx;
+                    let drained = (self.pred)(&mut *base.add(i));
+                    guard.idx += 1;
+                    if drained {
+                        ptr::drop_in_place(base.add(i));
+                    } else {
+                        if i != guard.write {
+                            ptr::copy_nonoverlapping(base.add(i), base.add(guard.write), 1);
+                        }
+                        guard.write += 1;
                     }
-                    guard.write += 1;
                 }
             }
         }
