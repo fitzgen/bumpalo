@@ -432,3 +432,110 @@ fn drain_filter_panic_in_next_preserves_and_drops_all_elements() {
     drop(v);
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 3);
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn swap_remove_drop_counted_middle_last_single_and_oob() {
+    use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    DROP_COUNT.store(0, Ordering::SeqCst);
+
+    #[derive(Debug)]
+    struct Tracked(usize);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let bump = Bump::new();
+
+    // Middle index and last index on a multi-element vector.
+    let mut v: Vec<Tracked> = Vec::new_in(&bump);
+    v.push(Tracked(1));
+    v.push(Tracked(2));
+    v.push(Tracked(3));
+    v.push(Tracked(4));
+
+    let removed_mid = v.swap_remove(1);
+    assert_eq!(removed_mid.0, 2);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 0);
+    drop(removed_mid);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 4, 3]);
+
+    let removed_last = v.swap_remove(2);
+    assert_eq!(removed_last.0, 3);
+    drop(removed_last);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 2);
+    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 4]);
+
+    // Out-of-bounds index panics without losing or double-dropping elements.
+    let oob = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = v.swap_remove(2);
+    }));
+    assert!(oob.is_err());
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 2);
+    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 4]);
+
+    drop(v);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 4);
+
+    // Single-element vector (removing index 0, which is also the last element).
+    let mut single: Vec<Tracked> = Vec::new_in(&bump);
+    single.push(Tracked(42));
+    let only = single.swap_remove(0);
+    assert_eq!(only.0, 42);
+    assert!(single.is_empty());
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 4);
+    drop(only);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 5);
+    drop(single);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 5);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn drain_filter_panic_in_drop_after_partial_next_preserves_contents() {
+    use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    DROP_COUNT.store(0, Ordering::SeqCst);
+
+    #[derive(Debug)]
+    struct Tracked(usize);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let bump = Bump::new();
+    let mut v: Vec<Tracked> = Vec::new_in(&bump);
+    for i in 1..=5 {
+        v.push(Tracked(i));
+    }
+
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut iter = v.drain_filter(|x| match x.0 {
+            2 => true,
+            4 => panic!("boom in DrainFilter::drop"),
+            _ => false,
+        });
+        // Partially consume: skips 1 (kept), yields 2 (drained), leaves [3, 4, 5] for Drop.
+        assert_eq!(iter.next().unwrap().0, 2);
+        // Dropping `iter` runs `DrainFilter::drop`, which keeps 3 and panics on 4.
+        drop(iter);
+    }));
+    assert!(result.is_err());
+
+    // Only element 2 was yielded and dropped; [1, 3, 4, 5] must survive in order.
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 3, 4, 5]);
+
+    drop(v);
+    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 5);
+}
