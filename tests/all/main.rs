@@ -10,6 +10,8 @@ mod capacity;
 mod check;
 mod collect_in;
 mod emplace;
+#[cfg(feature = "allocator_api")]
+mod fallible_box;
 mod quickchecks;
 mod string;
 mod tests;
