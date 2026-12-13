@@ -464,7 +464,10 @@ fn swap_remove_drop_counted_middle_last_single_and_oob() {
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 0);
     drop(removed_mid);
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
-    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 4, 3]);
+    assert_eq!(
+        v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(),
+        [1, 4, 3]
+    );
 
     let removed_last = v.swap_remove(2);
     assert_eq!(removed_last.0, 3);
@@ -534,7 +537,10 @@ fn drain_filter_panic_in_drop_after_partial_next_preserves_contents() {
 
     // Only element 2 was yielded and dropped; [1, 3, 4, 5] must survive in order.
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
-    assert_eq!(v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(), [1, 3, 4, 5]);
+    assert_eq!(
+        v.iter().map(|x| x.0).collect::<std::vec::Vec<_>>(),
+        [1, 3, 4, 5]
+    );
 
     drop(v);
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 5);
