@@ -120,8 +120,9 @@
 //! [`Layout::for_value(&*value)`]: https://doc.rust-lang.org/std/alloc/struct.Layout.html#method.for_value
 
 use {
-    crate::Bump,
+    crate::{AllocErr, Bump},
     core::{
+        alloc::Layout,
         any::Any,
         borrow,
         cmp::Ordering,
@@ -165,6 +166,40 @@ impl<'a, T> Box<'a, T> {
         Box(a.alloc(x).into(), PhantomData)
     }
 
+    /// Try to allocate an owning box, returning the value if reservation fails.
+    ///
+    /// ```
+    /// use bumpalo::{boxed::Box, Bump};
+    /// let arena = Bump::new();
+    /// let owner = Box::try_new_in(7_u64, &arena).ok().unwrap();
+    /// assert_eq!(*owner, 7);
+    /// ```
+    ///
+    /// The box keeps the arena borrowed until its last use:
+    ///
+    /// ```compile_fail
+    /// use bumpalo::{boxed::Box, Bump};
+    /// let mut arena = Bump::new();
+    /// let owner = Box::try_new_in(7_u64, &arena).ok().unwrap();
+    /// arena.reset();
+    /// assert_eq!(*owner, 7);
+    /// ```
+    pub fn try_new_in<const MIN_ALIGN: usize>(
+        value: T,
+        arena: &'a Bump<MIN_ALIGN>,
+    ) -> Result<Self, (AllocErr, T)> {
+        let memory = match arena.try_alloc_layout(Layout::new::<T>()) {
+            Ok(memory) => memory,
+            Err(error) => return Err((error, value)),
+        };
+        let data = memory.cast::<T>();
+        // SAFETY: this allocation has T's layout and lives for 'a. Write
+        // initializes T once; the box immediately takes sole destructor
+        // ownership without deallocating the arena storage on drop.
+        unsafe { core::ptr::write(data.as_ptr(), value) };
+        Ok(Box(data, PhantomData))
+    }
+
     /// Constructs a new `Pin<Box<T>>`. If `T` does not implement `Unpin`, then
     /// `x` will be pinned in memory and unable to be moved.
     #[inline(always)]
@@ -196,15 +231,16 @@ impl<'a, T: ?Sized> Box<'a, T> {
     ///
     /// After calling this function, the raw pointer is owned by the
     /// resulting `Box`. Specifically, the `Box` destructor will call
-    /// the destructor of `T` and free the allocated memory. For this
-    /// to be safe, the memory must have been allocated in accordance
-    /// with the memory layout used by `Box` .
+    /// the destructor of `T`; the arena storage is not freed until the
+    /// arena is reset or dropped.
     ///
     /// # Safety
     ///
-    /// This function is unsafe because improper use may lead to
-    /// memory problems. For example, a double-free may occur if the
-    /// function is called twice on the same raw pointer.
+    /// `raw` must be nonnull, properly aligned, and point to a live initialized
+    /// `T` with correct metadata for unsized targets. The caller must transfer
+    /// unique destructor ownership and ensure the arena backing the value lives
+    /// through every use of the returned box. Dropping this box destroys `T`
+    /// but does not deallocate its arena storage.
     ///
     /// # Examples
     ///
@@ -287,9 +323,8 @@ impl<'a, T: ?Sized> Box<'a, T> {
     }
 
     /// Consumes and leaks the `Box`, returning a mutable reference,
-    /// `&'a mut T`. Note that the type `T` must outlive the chosen lifetime
-    /// `'a`. If the type has only static references, or none at all, then this
-    /// may be chosen to be `'static`.
+    /// `&'a mut T`. The arena's lifetime bounds `'a`, even if `T` contains
+    /// only static references or no references.
     ///
     /// This function is mainly useful for data that lives for the remainder of
     /// the program's life. Dropping the returned reference will cause a memory
@@ -567,6 +602,8 @@ impl<'a, T: ?Sized> fmt::Pointer for Box<'a, T> {
 ///
 /// This function tests that `Box` isn't Send when the inner type isn't Send.
 /// ```compile_fail
+/// use bumpalo::boxed::Box;
+/// use core::ptr::NonNull;
 /// fn _requires_send<T: Send>(_value: T) {}
 /// fn _box_inherets_send_not_send(a: Box<NonNull<()>>) {
 ///    _requires_send(a);
@@ -575,6 +612,8 @@ impl<'a, T: ?Sized> fmt::Pointer for Box<'a, T> {
 ///
 /// This function tests that `Box` isn't Sync when the inner type isn't Sync.
 /// ```compile_fail
+/// use bumpalo::boxed::Box;
+/// use core::ptr::NonNull;
 /// fn _requires_sync<T: Sync>(_value: T) {}
 /// fn _box_inherets_sync_not_sync(a: Box<NonNull<()>>) {
 ///    _requires_sync(a);

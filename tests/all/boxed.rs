@@ -9,6 +9,7 @@ use bumpalo::Bump;
 use mutatis::check::CheckResult;
 #[cfg(feature = "collections")]
 use mutatis::Mutate;
+use std::cell::Cell;
 #[cfg(feature = "collections")]
 use std::cell::RefCell;
 #[cfg(feature = "collections")]
@@ -19,6 +20,78 @@ const MAX_BOX_OPS: usize = 64;
 #[cfg(feature = "collections")]
 const MAX_BOX_LEN: usize = 48;
 
+#[test]
+fn fallible_arena_box_preserves_value_and_drop() {
+    struct Counted<'a>(&'a Cell<usize>, u64);
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let bump = Bump::with_capacity(0);
+    bump.set_allocation_limit(Some(0));
+    let drops = Cell::new(0);
+    let value = match Box::try_new_in(Counted(&drops, 7), &bump) {
+        Ok(_) => panic!("allocation unexpectedly succeeded"),
+        Err((_, value)) => value,
+    };
+    assert_eq!(value.1, 7);
+    assert_eq!(drops.get(), 0);
+    drop(value);
+    assert_eq!(drops.get(), 1);
+
+    let other = Bump::<8>::with_min_align();
+    let boxed = Box::try_new_in(Counted(&drops, 11), &other).ok().unwrap();
+    let reserved = other.chunk_capacity();
+    assert_eq!(boxed.1, 11);
+    drop(boxed);
+    assert_eq!(other.chunk_capacity(), reserved);
+    assert_eq!(drops.get(), 2);
+}
+
+#[test]
+fn fallible_arena_box_zst_alignment_and_transfer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[repr(align(64))]
+    struct AlignedZst;
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    impl Drop for AlignedZst {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let bump = Bump::with_capacity(0);
+    bump.set_allocation_limit(Some(0));
+    let before = DROPS.load(Ordering::SeqCst);
+    let owner = Box::try_new_in(AlignedZst, &bump).ok().unwrap();
+    assert_eq!((&*owner as *const AlignedZst as usize) % 64, 0);
+    assert_eq!(bump.allocated_bytes(), 0);
+    drop(owner);
+    assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
+
+    #[repr(align(128))]
+    struct Aligned([u8; 3]);
+    let other = Bump::<8>::with_min_align();
+    let owner = Box::try_new_in(Aligned([1, 2, 3]), &other).ok().unwrap();
+    assert_eq!((&*owner as *const Aligned as usize) % 128, 0);
+    assert_eq!(owner.0, [1, 2, 3]);
+
+    fn assert_send<T: Send>(_: &T) {}
+    let cell_owner = Box::try_new_in(std::cell::Cell::new(1_u8), &other)
+        .ok()
+        .unwrap();
+    assert_send(&cell_owner);
+
+    let owner = Box::try_new_in(String::from("sendable"), &other)
+        .ok()
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || drop(owner)).join().unwrap();
+    });
+}
 #[cfg(feature = "collections")]
 #[derive(Clone, Debug, Mutate)]
 enum BoxOp {
