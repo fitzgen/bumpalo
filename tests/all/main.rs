@@ -10,6 +10,7 @@ mod capacity;
 mod check;
 mod collect_in;
 mod emplace;
+mod exclusive;
 mod quickchecks;
 mod string;
 mod tests;
