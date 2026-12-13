@@ -1,4 +1,39 @@
 use bumpalo::Bump;
+use std::alloc::Layout;
+
+#[test]
+fn lowered_limit_keeps_zero_headroom() {
+    let mut bump = Bump::with_capacity(128);
+    let retained = bump.alloc(41_u64);
+    let reserved = bump.allocated_bytes();
+    assert!(reserved > 0);
+
+    bump.set_allocation_limit(Some(0));
+    assert_eq!(*retained, 41);
+    assert!(bump.try_alloc(7_u8).is_ok());
+    let remaining = bump.chunk_capacity();
+    bump.try_alloc_layout(Layout::from_size_align(remaining, 1).unwrap())
+        .unwrap();
+    assert!(bump.try_alloc(1_u8).is_err());
+    assert_eq!(bump.allocated_bytes(), reserved);
+    assert_eq!(*retained, 41);
+
+    bump.set_allocation_limit(Some(reserved));
+    assert!(bump.try_alloc(1_u8).is_err());
+    bump.set_allocation_limit(Some(reserved.checked_add(1_000_000).unwrap()));
+    assert!(bump.try_alloc(1_u8).is_ok());
+    bump.set_allocation_limit(None);
+    let remaining = bump.chunk_capacity();
+    bump.try_alloc_layout(Layout::from_size_align(remaining, 1).unwrap())
+        .unwrap();
+    assert!(bump.try_alloc(1_u8).is_ok());
+
+    bump.set_allocation_limit(Some(bump.allocated_bytes()));
+    let limit = bump.allocation_limit();
+    bump.reset();
+    assert_eq!(bump.allocation_limit(), limit);
+    assert!(bump.try_alloc(1_u8).is_ok());
+}
 
 #[test]
 fn allocation_limit_trivial() {
