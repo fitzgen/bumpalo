@@ -13,6 +13,137 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const MAX_SEQUENCE_OPS: usize = 64;
 const MAX_SEQUENCE_STEP: usize = 128;
 
+#[test]
+fn stable_allocator_trait_smoke() {
+    fn check<A: Allocator>(alloc: A) {
+        let small = Layout::from_size_align(4, 1).unwrap();
+        let large = Layout::from_size_align(8, 1).unwrap();
+        unsafe {
+            let first = alloc.allocate(small).unwrap().cast::<u8>();
+            ptr::write_bytes(first.as_ptr(), 0x31, 4);
+            let grown = alloc.grow(first, small, large).unwrap().cast::<u8>();
+            assert_eq!(std::slice::from_raw_parts(grown.as_ptr(), 4), &[0x31; 4]);
+            let shrunk = alloc.shrink(grown, large, small).unwrap().cast::<u8>();
+            assert_eq!(std::slice::from_raw_parts(shrunk.as_ptr(), 4), &[0x31; 4]);
+            alloc.deallocate(shrunk, small);
+
+            let zeroed = alloc.allocate_zeroed(small).unwrap().cast::<u8>();
+            assert_eq!(std::slice::from_raw_parts(zeroed.as_ptr(), 4), &[0; 4]);
+            let grown = alloc
+                .grow_zeroed(zeroed, small, large)
+                .unwrap()
+                .cast::<u8>();
+            assert_eq!(std::slice::from_raw_parts(grown.as_ptr(), 8), &[0; 8]);
+            alloc.deallocate(grown, large);
+        }
+    }
+
+    let bump = Bump::new();
+    check(&bump);
+    let boxed: std::boxed::Box<u64, &Bump> = std::boxed::Box::new_in(7, &bump);
+    assert_eq!(*boxed, 7);
+}
+
+#[test]
+fn stable_allocator_zero_and_deallocate_paths() {
+    let b = Bump::<8>::with_min_align();
+    let zero = Layout::from_size_align(0, 64).unwrap();
+    let empty = Allocator::allocate(&&b, zero).unwrap().cast::<u8>();
+    assert_eq!((empty.as_ptr() as usize) % 64, 0);
+    assert_eq!(b.allocated_bytes(), 0);
+    unsafe { Allocator::deallocate(&&b, empty, zero) };
+
+    let small = Layout::from_size_align(3, 1).unwrap();
+    let older = Allocator::allocate(&&b, small).unwrap().cast::<u8>();
+    let newest = Allocator::allocate(&&b, small).unwrap().cast::<u8>();
+    let before = b.chunk_capacity();
+    unsafe { Allocator::deallocate(&&b, older, small) };
+    assert_eq!(b.chunk_capacity(), before);
+    unsafe { Allocator::deallocate(&&b, newest, small) };
+    assert_eq!(b.chunk_capacity(), before + 8);
+}
+
+#[test]
+fn stable_allocator_overlap_and_fresh_grow() {
+    let b = Bump::<1>::with_min_align_and_capacity(4096);
+    let five = Layout::from_size_align(5, 1).unwrap();
+    let six = Layout::from_size_align(6, 1).unwrap();
+    let old = Allocator::allocate(&&b, five).unwrap().cast::<u8>();
+    unsafe {
+        ptr::copy_nonoverlapping([1, 2, 3, 4, 5].as_ptr(), old.as_ptr(), 5);
+        let grown = Allocator::grow(&&b, old, five, six).unwrap().cast::<u8>();
+        assert_eq!(grown.as_ptr().add(1), old.as_ptr());
+        assert_eq!(
+            std::slice::from_raw_parts(grown.as_ptr(), 5),
+            &[1, 2, 3, 4, 5]
+        );
+        let unchanged = Allocator::grow(&&b, grown, six, six).unwrap().cast::<u8>();
+        assert_eq!(unchanged, grown);
+        Allocator::deallocate(&&b, unchanged, six);
+    }
+
+    let old = Allocator::allocate(&&b, five).unwrap().cast::<u8>();
+    let separator = Allocator::allocate(&&b, five).unwrap().cast::<u8>();
+    unsafe {
+        ptr::write_bytes(old.as_ptr(), 0x5a, 5);
+        ptr::write_bytes(separator.as_ptr(), 0x3c, 5);
+        let grown = Allocator::grow(&&b, old, five, six).unwrap().cast::<u8>();
+        assert_eq!(std::slice::from_raw_parts(grown.as_ptr(), 5), &[0x5a; 5]);
+        assert_eq!(
+            std::slice::from_raw_parts(separator.as_ptr(), 5),
+            &[0x3c; 5]
+        );
+        Allocator::deallocate(&&b, grown, six);
+        Allocator::deallocate(&&b, separator, five);
+    }
+}
+
+#[test]
+fn stable_allocator_shrink_boundaries_and_failure() {
+    let b = Bump::with_capacity(4096);
+    let five = Layout::from_size_align(5, 1).unwrap();
+    let three = Layout::from_size_align(3, 1).unwrap();
+    let eight = Layout::from_size_align(8, 1).unwrap();
+    let four = Layout::from_size_align(4, 1).unwrap();
+    let old = Allocator::allocate(&&b, five).unwrap().cast::<u8>();
+    unsafe {
+        ptr::write_bytes(old.as_ptr(), 0x31, 5);
+        let shrunk = Allocator::shrink(&&b, old, five, three)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!(shrunk, old);
+        assert_eq!(std::slice::from_raw_parts(shrunk.as_ptr(), 3), &[0x31; 3]);
+        Allocator::deallocate(&&b, shrunk, three);
+    }
+    let old = Allocator::allocate(&&b, eight).unwrap().cast::<u8>();
+    let before = b.chunk_capacity();
+    unsafe {
+        ptr::write_bytes(old.as_ptr(), 0x42, 8);
+        let shrunk = Allocator::shrink(&&b, old, eight, four)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!(std::slice::from_raw_parts(shrunk.as_ptr(), 4), &[0x42; 4]);
+        assert_eq!(b.chunk_capacity(), before + 4);
+        Allocator::deallocate(&&b, shrunk, four);
+    }
+
+    let limited = Bump::with_capacity(128);
+    let old = Allocator::allocate(&&limited, five).unwrap().cast::<u8>();
+    let separator = Allocator::allocate(&&limited, five).unwrap().cast::<u8>();
+    unsafe { ptr::write_bytes(old.as_ptr(), 0x5a, 5) };
+    let remaining = limited.chunk_capacity();
+    limited
+        .try_alloc_layout(Layout::from_size_align(remaining, 1).unwrap())
+        .unwrap();
+    limited.set_allocation_limit(Some(limited.allocated_bytes()));
+    assert!(unsafe { Allocator::grow(&&limited, old, five, eight) }.is_err());
+    unsafe {
+        assert_eq!(std::slice::from_raw_parts(old.as_ptr(), 5), &[0x5a; 5]);
+        Allocator::deallocate(&&limited, old, five);
+        Allocator::deallocate(&&limited, separator, five);
+    }
+}
+
 /// Map an arbitrary `x` to a power of 2 that is less than or equal to `max`,
 /// but with as little bias as possible (eg rounding `min(x, max)` to the
 /// nearest power of 2 is unacceptable because it would majorly bias `max` for

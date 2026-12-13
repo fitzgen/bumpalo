@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 name = "bumpalo"
 readme = "README.md"
 repository = "https://github.com/fitzgen/bumpalo"
-rust-version = "1.91.0"
+rust-version = "1.100.0"
 version = "3.21.0"
 
 [package.metadata.docs.rs]
@@ -38,9 +38,8 @@ path = "tests/try_alloc.rs"
 harness = false
 
 [dependencies]
-# This dependency provides a version of the unstable nightly Rust `Allocator`
-# trait on stable Rust. Enabling this feature means that `bumpalo` will
-# implement its `Allocator` trait.
+# This dependency provides a separate allocator trait for collections using
+# allocator-api2. It is selected only when allocator_api is disabled.
 allocator-api2 = { version = "0.2.8", default-features = false, optional = true }
 
 # This dependency is here to allow integration with Serde, if the `serde` feature is enabled
@@ -52,7 +51,6 @@ criterion = "0.3.6"
 rand = "0.8.5"
 serde = { version = "1.0.197", features = ["derive"] }
 serde_json = "1.0.115"
-blink-alloc = { version = "=0.4.0" }
 
 # Make sure that criterion pulls in a rayon that supports our MSRV.
 rayon = { version = "=1.10.0" }
@@ -67,7 +65,7 @@ std = []
 serde = ["dep:serde"]
 
 # Feature for bumpalo's internal development only. Do not use!
-bench_allocator_api = ["allocator_api", "blink-alloc/nightly"]
+bench_allocator_api = ["allocator_api"]
 
 # [profile.bench]
 # debug = true

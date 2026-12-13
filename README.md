@@ -105,7 +105,7 @@ Eventually [all `std` collection types will be parameterized by an
 allocator](https://github.com/rust-lang/rust/issues/42774) and we can remove
 this `collections` module and use the `std` versions.
 
-For unstable, nightly-only support for custom allocators in `std`, see the
+For stable support for custom allocators in `std`, see the
 `allocator_api` section below.
 
 ### `bumpalo::boxed::Box`
@@ -194,15 +194,12 @@ std only trait implementations for some collections:
 
 * `std::io::Write` for `Vec<'bump, u8>`
 
-### Nightly Rust `allocator_api` Support
+### Standard Rust `allocator_api` Support
 
-The unstable, nightly-only Rust `allocator_api` feature defines an [`Allocator`]
-trait and exposes custom allocators for `std` types. Bumpalo has a matching
-`allocator_api` cargo feature to enable implementing `Allocator` and using
-`Bump` with `std` collections. Note that, as `feature(allocator_api)` is
-unstable and only in nightly Rust, Bumpalo's matching `allocator_api` cargo
-feature should be considered unstable, and will not follow the semver
-conventions that the rest of the crate does.
+Rust 1.100 provides a stable [`Allocator`] trait and allocator-aware standard
+collections. Bumpalo's `allocator_api` Cargo feature implements that trait for
+`Bump`; the standard blanket implementation also supports `&Bump`, allowing
+standard collections to allocate from an arena.
 
 First, enable the `allocator_api` feature in your `Cargo.toml`:
 
@@ -211,42 +208,39 @@ First, enable the `allocator_api` feature in your `Cargo.toml`:
 bumpalo = { version = "3", features = ["allocator_api"] }
 ```
 
-Next, enable the `allocator_api` nightly Rust feature in your `src/lib.rs` or
-`src/main.rs`:
-
-```rust,ignore
-#![feature(allocator_api)]
-```
-
-Finally, use `std` collections with `Bump`, so that their internal heap
+Then use `std` collections with `Bump`, so that their internal heap
 allocations are made within the given bump arena:
 
-```rust,ignore
-use bumpalo::Bump;
+```rust
+#[cfg(feature = "allocator_api")]
+{
+    use bumpalo::Bump;
 
-// Create a new bump arena.
-let bump = Bump::new();
+    // Create a new bump arena.
+    let bump = Bump::new();
 
-// Create a `Vec` whose elements are allocated within the bump arena.
-let mut v = Vec::new_in(&bump);
-v.push(0);
-v.push(1);
-v.push(2);
+    // Create a `Vec` whose elements are allocated within the bump arena.
+    let mut v = Vec::new_in(&bump);
+    v.push(0);
+    v.push(1);
+    v.push(2);
+}
 ```
 
 [`Allocator`]: https://doc.rust-lang.org/std/alloc/trait.Allocator.html
 
-### Using the `Allocator` API on Stable Rust
+### Using allocator-api2
 
-You can enable the `allocator-api2` Cargo feature and `bumpalo` will use [the
-`allocator-api2` crate](https://crates.io/crates/allocator-api2) to implement
-the unstable nightly`Allocator` API on stable Rust. This means that
-`bumpalo::Bump` will be usable with any collection that is generic over
-`allocator_api2::Allocator`.
+You can enable the `allocator-api2` Cargo feature to implement [that crate's
+separate allocator trait](https://crates.io/crates/allocator-api2) for `Bump`;
+that crate's blanket implementation also covers `&Bump`.
+Collections generic over `allocator_api2::alloc::Allocator` can then use the
+arena. If both allocator features are enabled, the standard trait takes
+precedence; Bumpalo does not implement both traits at once.
 
 ### Minimum Supported Rust Version (MSRV)
 
-This crate is guaranteed to compile on stable Rust **1.71.1** and up. It might
+This crate is guaranteed to compile on stable Rust **1.100.0** and up. It might
 compile with older versions but that may change in any new patch release.
 
 We reserve the right to increment the MSRV on minor releases, however we will

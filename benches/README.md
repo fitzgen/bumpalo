@@ -56,12 +56,11 @@ performance.
 
 ## Reproducing
 
-The `std::alloc::Allocator`-based benchmarks require using nightly Rust, since
-the `Allocator` trait is still unstable. You must additionally enable Bumpalo's
-`allocator_api` cargo feature:
+The `std::alloc::Allocator` benchmarks build on stable Rust 1.100.0 or later.
+Enable Bumpalo's benchmark feature:
 
 ```
-$ cargo +nightly bench --bench allocator_api --features allocator_api
+$ cargo +1.100.0 bench --bench allocator_api --features bench_allocator_api
 ```
 
 The miscellaneous benchmarks require Bumpalo's `collections` cargo feature:
@@ -74,7 +73,7 @@ To update the tables below, use `cargo-criterion` and [`criterion-table`]:
 
 ```
 $ cd bumpalo/benches/
-$ cargo +nightly criterion --features bench_allocator_api \
+$ cargo +1.100.0 criterion --features bench_allocator_api \
     --bench allocator_api \
     --message-format=json \
     > results.json
@@ -84,7 +83,11 @@ $ criterion-table < results.json > README.md
 [`cargo-criterion`]: https://github.com/bheisler/cargo-criterion
 [`criterion-table`]: https://github.com/nu11ptr/criterion-table
 
-## Benchmark Results
+## Historical benchmark results
+
+The tables below were measured before the benchmark roster changed. The current
+roster compares Bumpalo and System; the historical blink-alloc numbers have not
+been regenerated.
 
 ### allocator-api
 

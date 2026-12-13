@@ -5,6 +5,21 @@ use std::mem;
 use std::ptr::NonNull;
 use std::usize;
 
+#[cfg(all(feature = "allocator-api2", not(feature = "allocator_api")))]
+#[test]
+fn allocator_api2_trait_remains_selected() {
+    use allocator_api2::alloc::Allocator;
+
+    fn check<A: Allocator>(alloc: A) {
+        let layout = Layout::new::<u64>();
+        let memory = alloc.allocate(layout).unwrap();
+        unsafe { alloc.deallocate(memory.cast(), layout) };
+    }
+
+    let bump = Bump::new();
+    check(&bump);
+}
+
 #[test]
 fn can_iterate_over_allocated_things() {
     let mut bump = Bump::new();

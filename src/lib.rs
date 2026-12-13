@@ -2,7 +2,6 @@
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(feature = "allocator_api", feature(allocator_api))]
 
 #[doc(hidden)]
 pub extern crate alloc as core_alloc;
@@ -27,7 +26,7 @@ use core::str;
 use core_alloc::alloc::{alloc, dealloc, Layout};
 
 #[cfg(feature = "allocator_api")]
-use core_alloc::alloc::{AllocError, Allocator};
+use core::alloc::{AllocError, Allocator};
 
 #[cfg(all(feature = "allocator-api2", not(feature = "allocator_api")))]
 use allocator_api2::alloc::{AllocError, Allocator};
@@ -2146,7 +2145,7 @@ unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        let new_ptr = self.grow(ptr, old_layout, new_layout)?;
+        let new_ptr = <Bump<MIN_ALIGN> as Allocator>::grow(self, ptr, old_layout, new_layout)?;
 
         // Zero the tail of the new allocation (the bytes past the copied old contents).
         // Write through a raw pointer rather than constructing a `&mut [u8]` over the full range,
