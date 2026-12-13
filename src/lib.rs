@@ -335,6 +335,111 @@ pub struct Bump<const MIN_ALIGN: usize = 1> {
     allocation_limit: Cell<Option<usize>>,
 }
 
+/// A transferable, exclusive capability to allocate from an arena.
+///
+/// Values allocated through this handle retain the original arena lifetime.
+/// The handle does not expose reset or a long-lived allocator reference.
+///
+/// ```
+/// use bumpalo::Bump;
+/// let mut arena = Bump::new();
+/// let handle = arena.exclusive();
+/// let first = handle.try_alloc(1_u8).unwrap();
+/// let second = std::thread::scope(|scope| {
+///     scope.spawn(move || handle.try_alloc(2_u8).unwrap()).join().unwrap()
+/// });
+/// assert_eq!((*first, *second), (1, 2));
+/// ```
+///
+/// A shared handle cannot cross threads:
+///
+/// ```compile_fail
+/// use bumpalo::Bump;
+/// let mut arena = Bump::new();
+/// let handle = arena.exclusive();
+/// let shared = &handle;
+/// std::thread::scope(|scope| scope.spawn(move || shared.try_alloc(1_u8)).join().unwrap());
+/// ```
+///
+/// A handle cannot be cloned:
+///
+/// ```compile_fail
+/// use bumpalo::Bump;
+/// let mut arena = Bump::new();
+/// let handle = arena.exclusive();
+/// let second = handle.clone();
+/// let _ = second;
+/// ```
+///
+/// Arena reset remains unavailable while an allocated reference is used:
+///
+/// ```compile_fail
+/// use bumpalo::Bump;
+/// let mut arena = Bump::new();
+/// let handle = arena.exclusive();
+/// let value = handle.try_alloc(1_u8).unwrap();
+/// drop(handle);
+/// arena.reset();
+/// assert_eq!(*value, 1);
+/// ```
+///
+/// A second handle cannot coexist with the first:
+///
+/// ```compile_fail
+/// use bumpalo::Bump;
+/// let mut arena = Bump::new();
+/// let first = arena.exclusive();
+/// let second = arena.exclusive();
+/// let _ = first.try_alloc(1_u8);
+/// let _ = second;
+/// ```
+pub struct ExclusiveBump<'arena, const MIN_ALIGN: usize = 1> {
+    arena: &'arena Bump<MIN_ALIGN>,
+    exclusive: PhantomData<&'arena mut Bump<MIN_ALIGN>>,
+}
+
+impl<const MIN_ALIGN: usize> core::fmt::Debug for ExclusiveBump<'_, MIN_ALIGN> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ExclusiveBump").finish_non_exhaustive()
+    }
+}
+
+// SAFETY: `Bump` is `!Sync` because its chunk metadata lives in `Cell`s, so
+// only one thread may touch that metadata at a time. A handle is created
+// only from `&'arena mut Bump`, so while the handle or anything it returned
+// is usable, no other safe path reaches this arena's metadata. The handle is
+// neither `Clone` nor `Sync` and lends no `&'arena Bump`, so metadata access
+// moves with the handle: `&ExclusiveBump` cannot cross threads, and the
+// handle cannot move while it is borrowed. References returned by
+// `try_alloc` point into allocated payload, which allocation never reads or
+// writes again, so they may stay on the original thread while the handle
+// allocates elsewhere; access to those values obeys `T`'s own `Send` and
+// `Sync`. `T: 'arena` means a value that captures a borrow of the handle
+// keeps the handle borrowed, and so in place, for as long as it lives. A new
+// method must preserve this: it must not lend `&Bump` beyond a borrow of the
+// handle, and must not run caller code holding arena access elsewhere.
+unsafe impl<const MIN_ALIGN: usize> Send for ExclusiveBump<'_, MIN_ALIGN> {}
+
+impl<'arena, const MIN_ALIGN: usize> ExclusiveBump<'arena, MIN_ALIGN> {
+    /// Allocate a value and retain the original arena lifetime on its reference.
+    ///
+    /// On allocation failure, the input value is dropped.
+    pub fn try_alloc<T: 'arena>(&self, value: T) -> Result<&'arena mut T, AllocErr> {
+        let arena: &'arena Bump<MIN_ALIGN> = self.arena;
+        arena.try_alloc(value)
+    }
+
+    /// Return the arena's configured allocation limit.
+    pub fn allocation_limit(&self) -> Option<usize> {
+        self.arena.allocation_limit()
+    }
+
+    /// Set the arena's allocation limit.
+    pub fn set_allocation_limit(&self, limit: Option<usize>) {
+        self.arena.set_allocation_limit(limit);
+    }
+}
+
 #[repr(C)]
 #[repr(align(16))]
 #[derive(Debug)]
@@ -666,6 +771,17 @@ impl Bump<1> {
 }
 
 impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
+    /// Borrow this arena exclusively through a transferable allocation handle.
+    ///
+    /// The arena remains mutably borrowed while the handle or any output it
+    /// returned is used. Dropping the handle does not free allocations.
+    pub fn exclusive(&mut self) -> ExclusiveBump<'_, MIN_ALIGN> {
+        ExclusiveBump {
+            arena: self,
+            exclusive: PhantomData,
+        }
+    }
+
     /// Create a new `Bump` that enforces a minimum alignment.
     ///
     /// The minimum alignment must be a power of two and no larger than `16`.
