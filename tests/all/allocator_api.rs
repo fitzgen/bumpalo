@@ -13,6 +13,69 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const MAX_SEQUENCE_OPS: usize = 64;
 const MAX_SEQUENCE_STEP: usize = 128;
 
+#[test]
+fn shrink_alignment_transitions_keep_current_ownership() {
+    let b = Bump::with_capacity(4096);
+    let old = Layout::from_size_align(32, 1).unwrap();
+    let aligned = Layout::from_size_align(16, 64).unwrap();
+    let final_layout = Layout::from_size_align(8, 64).unwrap();
+
+    let mut pointer = Allocator::allocate(&&b, old).unwrap().cast::<u8>();
+    for _ in 0..64 {
+        if (pointer.as_ptr() as usize) % 64 != 0 {
+            break;
+        }
+        Allocator::allocate(&&b, Layout::new::<u8>()).unwrap();
+        pointer = Allocator::allocate(&&b, old).unwrap().cast();
+    }
+    assert_ne!((pointer.as_ptr() as usize) % 64, 0);
+    unsafe {
+        ptr::write_bytes(pointer.as_ptr(), 0x5a, old.size());
+        let next = Allocator::shrink(&&b, pointer, old, aligned)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!((next.as_ptr() as usize) % 64, 0);
+        assert_eq!(
+            std::slice::from_raw_parts(next.as_ptr(), aligned.size()),
+            &[0x5a; 16]
+        );
+        let last = Allocator::shrink(&&b, next, aligned, final_layout)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!(
+            std::slice::from_raw_parts(last.as_ptr(), final_layout.size()),
+            &[0x5a; 8]
+        );
+        Allocator::deallocate(&&b, last, final_layout);
+    }
+
+    let b = Bump::with_capacity(4096);
+    let mut pointer = Allocator::allocate(&&b, old).unwrap().cast::<u8>();
+    for _ in 0..64 {
+        if (pointer.as_ptr() as usize) % 64 == 0 {
+            break;
+        }
+        Allocator::allocate(&&b, Layout::new::<u8>()).unwrap();
+        pointer = Allocator::allocate(&&b, old).unwrap().cast();
+    }
+    assert_eq!((pointer.as_ptr() as usize) % 64, 0);
+    unsafe {
+        ptr::write_bytes(pointer.as_ptr(), 0x3c, old.size());
+        let next = Allocator::shrink(&&b, pointer, old, aligned)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!(next, pointer);
+        let last = Allocator::shrink(&&b, next, aligned, final_layout)
+            .unwrap()
+            .cast::<u8>();
+        assert_eq!(
+            std::slice::from_raw_parts(last.as_ptr(), final_layout.size()),
+            &[0x3c; 8]
+        );
+        Allocator::deallocate(&&b, last, final_layout);
+    }
+}
+
 /// Map an arbitrary `x` to a power of 2 that is less than or equal to `max`,
 /// but with as little bias as possible (eg rounding `min(x, max)` to the
 /// nearest power of 2 is unacceptable because it would majorly bias `max` for
@@ -284,7 +347,11 @@ fn allocator_shrink_align_change() -> CheckResult<Vec<(usize, usize)>> {
                 let res = unsafe { b.shrink(pointer.cast(), old_layout, new_layout) };
                 if old_layout.align() < new_layout.align() {
                     match res {
-                        Ok(p) => assert!(is_pointer_aligned_to(p, new_layout.align())),
+                        Ok(p) => {
+                            assert!(is_pointer_aligned_to(p, new_layout.align()));
+                            pointer = p;
+                            old_layout = new_layout;
+                        }
                         Err(_) => {}
                     }
                 } else {
