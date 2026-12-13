@@ -536,8 +536,16 @@ where
         let new_layout = Layout::array::<T>(new_capacity).map_err(|_| AllocErr)?;
 
         let ptr = self.inner.guard.ptr;
+        // A non-last buffer must move. Its new rewind point is the state
+        // immediately before that fresh allocation, after any live siblings.
+        // A last buffer keeps its original checkpoint even if growth moves it.
+        let moved_checkpoint =
+            (!self.bump().is_last_allocation(ptr)).then(|| self.bump().raw_checkpoint());
         let new_ptr = unsafe { self.bump().grow_internal(ptr, old_layout, new_layout)? };
 
+        if let Some(checkpoint) = moved_checkpoint {
+            self.inner.guard.checkpoint = checkpoint;
+        }
         self.inner.guard.ptr = new_ptr;
         self.inner.ptr = new_ptr.cast();
         self.capacity = new_capacity;

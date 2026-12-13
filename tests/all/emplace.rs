@@ -30,6 +30,37 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 #[test]
+fn growing_place_drop_preserves_intervening_allocation() {
+    let bump = Bump::with_capacity(8192);
+    let mut place = bump.emplace_slice_with_capacity::<u8>(1);
+    place.push(1);
+    let survivor = bump.alloc(42_u64);
+    let survivor_range = range_of(survivor as *const u64, 1);
+    place.reserve_exact(256);
+    drop(place);
+
+    let replacement = bump.alloc_slice_copy(&[0_u8; 512]);
+    assert!(!ranges_overlap(
+        survivor_range,
+        range_of(replacement.as_ptr(), replacement.len())
+    ));
+    assert_eq!(*survivor, 42);
+}
+
+#[test]
+fn growing_place_drop_keeps_intervening_chunk() {
+    let bump = Bump::new();
+    let mut place = bump.emplace_slice_with_capacity::<u8>(1);
+    place.push(1);
+    let survivor = bump.alloc(42_u64);
+    place.reserve_exact(bump.chunk_capacity() + 4096);
+    let grown = bump.allocated_bytes();
+    drop(place);
+    assert_eq!(bump.allocated_bytes(), grown);
+    assert_eq!(*survivor, 42);
+}
+
+#[test]
 fn emplace_single_roundtrip() -> CheckResult<Vec<u64>> {
     check().run(|values: &Vec<u64>| -> Result<(), String> {
         let bump = Bump::new();
