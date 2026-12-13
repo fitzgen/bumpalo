@@ -146,6 +146,151 @@ use {
 #[repr(transparent)]
 pub struct Box<'a, T: ?Sized>(NonNull<T>, PhantomData<&'a T>);
 
+/// Return an arena box's data pointer without forming a pointee reference.
+#[doc(hidden)]
+pub fn __box_data_ptr<T: ?Sized>(owner: &Box<'_, T>) -> *mut T {
+    owner.0.as_ptr()
+}
+
+/// Transfer an arena box to the compiler-coerced pointee representation.
+///
+/// # Safety
+///
+/// `coerced` must be exactly the ownership-preserving compiler unsizing of
+/// this owner's data pointer, with valid metadata and equivalent destruction
+/// of the original value. The same arena lifetime must cover all uses.
+#[doc(hidden)]
+pub unsafe fn __box_from_coerced<'a, S: ?Sized + 'a, D: ?Sized + 'a>(
+    owner: Box<'a, S>,
+    coerced: *mut D,
+) -> Box<'a, D> {
+    let _ = Box::into_raw(owner);
+    // SAFETY: the caller guarantees that the coerced pointer is the valid
+    // nonnull representation of the original owned allocation.
+    Box(unsafe { NonNull::new_unchecked(coerced) }, PhantomData)
+}
+
+/// Consume an arena box and coerce its pointee through Rust's unsizing rules.
+///
+/// The compiler checks the requested trait, auto traits, and object lifetime.
+/// The value is not moved or reallocated.
+///
+/// ```
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// use core::fmt::Display;
+/// let arena = Bump::new();
+/// let shown: Box<'_, dyn Display> = unsize_box!(Box::new_in(7_u8, &arena) => dyn Display);
+/// assert_eq!(shown.to_string(), "7");
+/// let slice: Box<'_, [u8]> = unsize_box!(Box::new_in([1_u8, 2], &arena) => [u8]);
+/// assert_eq!(&*slice, &[1, 2]);
+/// ```
+///
+/// A concrete value must satisfy the requested auto traits:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// use std::rc::Rc;
+/// trait View {}
+/// impl View for Rc<u8> {}
+/// let arena = Bump::new();
+/// let owner = Box::new_in(Rc::new(1), &arena);
+/// let _ = unsize_box!(owner => dyn View + Send);
+/// ```
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// use core::cell::Cell;
+/// trait View {}
+/// impl View for Cell<u8> {}
+/// let arena = Bump::new();
+/// let owner = Box::new_in(Cell::new(1), &arena);
+/// let _ = unsize_box!(owner => dyn View + Sync);
+/// ```
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// use core::marker::PhantomPinned;
+/// trait View {}
+/// struct NoPin(PhantomPinned);
+/// impl View for NoPin {}
+/// let arena = Bump::new();
+/// let owner = Box::new_in(NoPin(PhantomPinned), &arena);
+/// let _ = unsize_box!(owner => dyn View + Unpin);
+/// ```
+///
+/// Borrowed contents cannot be lengthened to `'static`:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// trait View {}
+/// struct Parent<'a>(&'a u8);
+/// impl View for Parent<'_> {}
+/// let arena = Bump::new();
+/// let value = 1_u8;
+/// let owner = Box::new_in(Parent(&value), &arena);
+/// let _: Box<'_, dyn View + 'static> = unsize_box!(owner => dyn View + 'static);
+/// ```
+///
+/// The arena lifetime cannot be lengthened:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// trait View {}
+/// impl View for u8 {}
+/// fn erase<'a>(arena: &'a Bump) -> Box<'static, dyn View> {
+///     unsize_box!(Box::new_in(1_u8, arena) => dyn View)
+/// }
+/// ```
+///
+/// The concrete type must implement the requested trait:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// trait View {}
+/// let arena = Bump::new();
+/// let owner = Box::new_in(1_u8, &arena);
+/// let _ = unsize_box!(owner => dyn View);
+/// ```
+///
+/// The source owner is consumed exactly once:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// let arena = Bump::new();
+/// let owner = Box::new_in([1_u8, 2], &arena);
+/// let _slice: Box<'_, [u8]> = unsize_box!(owner => [u8]);
+/// let _again = owner;
+/// ```
+///
+/// A pinned owner is not an input to this conversion:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// let arena = Bump::new();
+/// let pinned = Box::pin_in([1_u8, 2], &arena);
+/// let _ = unsize_box!(pinned => [u8]);
+/// ```
+///
+/// An unsafe owner expression still requires the caller's own unsafe block:
+///
+/// ```compile_fail
+/// use bumpalo::{boxed::Box, unsize_box, Bump};
+/// unsafe fn make<'a>(arena: &'a Bump) -> Box<'a, [u8; 2]> {
+///     Box::new_in([1, 2], arena)
+/// }
+/// let arena = Bump::new();
+/// let _ = unsize_box!(make(&arena) => [u8]);
+/// ```
+#[macro_export]
+macro_rules! unsize_box {
+    ($owner:expr => $target:ty) => {{
+        let __owner = $owner;
+        let __raw = $crate::boxed::__box_data_ptr(&__owner);
+        let __coerced: *mut $target = __raw;
+        unsafe { $crate::boxed::__box_from_coerced(__owner, __coerced) }
+    }};
+}
+
 impl<'a, T> Box<'a, T> {
     /// Allocates memory on the heap and then places `x` into it.
     ///
