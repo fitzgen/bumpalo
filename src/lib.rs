@@ -408,9 +408,11 @@ impl<const MIN_ALIGN: usize> core::fmt::Debug for ExclusiveBump<'_, MIN_ALIGN> {
 // only one thread may touch that metadata at a time. A handle is created
 // only from `&'arena mut Bump`, so while the handle or anything it returned
 // is usable, no other safe path reaches this arena's metadata. The handle is
-// neither `Clone` nor `Sync` and lends no `&'arena Bump`, so metadata access
-// moves with the handle: `&ExclusiveBump` cannot cross threads, and the
-// handle cannot move while it is borrowed. References returned by
+// neither `Clone` nor `Sync` and lends `&Bump` only through `try_box`, for the
+// duration of a borrow of the handle; that borrow keeps the handle in place
+// and `&Bump` is not `Send`. Thus metadata access moves with the handle:
+// `&ExclusiveBump` cannot cross threads, and the handle cannot move while it
+// is borrowed. References returned by
 // `try_alloc` point into allocated payload, which allocation never reads or
 // writes again, so they may stay on the original thread while the handle
 // allocates elsewhere; access to those values obeys `T`'s own `Send` and
@@ -427,6 +429,57 @@ impl<'arena, const MIN_ALIGN: usize> ExclusiveBump<'arena, MIN_ALIGN> {
     pub fn try_alloc<T: 'arena>(&self, value: T) -> Result<&'arena mut T, AllocErr> {
         let arena: &'arena Bump<MIN_ALIGN> = self.arena;
         arena.try_alloc(value)
+    }
+
+    /// Try to create a destructor-only box with the arena lifetime.
+    ///
+    /// The box does not borrow the handle, so the handle may move or be
+    /// dropped while the box lives. Dropping the box runs the value's
+    /// destructor but does not reclaim its storage before the arena is reset.
+    /// On allocation failure the value is returned.
+    ///
+    /// The owner keeps the arena borrowed until its last use:
+    ///
+    /// ```compile_fail
+    /// use bumpalo::Bump;
+    /// let mut arena = Bump::new();
+    /// let handle = arena.exclusive();
+    /// let owner = handle.try_box_owned(1_u64).ok().unwrap();
+    /// drop(handle);
+    /// arena.reset();
+    /// assert_eq!(*owner, 1);
+    /// ```
+    #[cfg(feature = "boxed")]
+    pub fn try_box_owned<T: 'arena>(
+        &self,
+        value: T,
+    ) -> Result<boxed::Box<'arena, T>, (AllocErr, T)> {
+        let arena: &'arena Bump<MIN_ALIGN> = self.arena;
+        boxed::Box::try_new_in(value, arena)
+    }
+
+    /// Try to create a standard box while borrowing this handle.
+    ///
+    /// The allocator reference remains tied to the handle borrow, so the
+    /// handle cannot move while the box or a copied allocator is still usable.
+    ///
+    /// ```compile_fail
+    /// use bumpalo::Bump;
+    /// let mut arena = Bump::new();
+    /// let handle = arena.exclusive();
+    /// let owner = handle.try_box(1_u64).ok().unwrap();
+    /// std::thread::scope(|scope| {
+    ///     scope.spawn(move || { let _ = handle.try_alloc(2_u64); });
+    /// });
+    /// assert_eq!(*owner, 1);
+    /// ```
+    #[cfg(feature = "allocator_api")]
+    pub fn try_box<'h, T: 'h>(
+        &'h self,
+        value: T,
+    ) -> Result<core_alloc::boxed::Box<T, &'h Bump<MIN_ALIGN>>, (AllocErr, T)> {
+        let arena: &'h Bump<MIN_ALIGN> = self.arena;
+        arena.try_box(value)
     }
 
     /// Return the arena's configured allocation limit.
