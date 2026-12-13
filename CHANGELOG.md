@@ -24,7 +24,9 @@ Released YYYY-MM-DD.
 
 ### Security
 
-* TODO (or remove section if none)
+* Restrict safe arena-box pinning to `Unpin` targets. Existing calls that pin
+  `!Unpin` values through `pin_in` or `From<Box<T>>` no longer compile because
+  forgetting the box can let the arena release its storage without dropping T.
 
 --------------------------------------------------------------------------------
 

@@ -9,8 +9,10 @@ use bumpalo::Bump;
 use mutatis::check::CheckResult;
 #[cfg(feature = "collections")]
 use mutatis::Mutate;
+use std::cell::Cell;
 #[cfg(feature = "collections")]
 use std::cell::RefCell;
+use std::marker::PhantomPinned;
 #[cfg(feature = "collections")]
 use std::rc::Rc;
 
@@ -18,6 +20,47 @@ use std::rc::Rc;
 const MAX_BOX_OPS: usize = 64;
 #[cfg(feature = "collections")]
 const MAX_BOX_LEN: usize = 48;
+
+#[test]
+fn unpin_box_routes_drop_once() {
+    struct Counted<'a>(&'a Cell<usize>);
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let bump = Bump::new();
+    let drops = Cell::new(0);
+    let first = Box::pin_in(Counted(&drops), &bump);
+    let second: std::pin::Pin<Box<'_, Counted<'_>>> = Box::new_in(Counted(&drops), &bump).into();
+    drop(first);
+    drop(second);
+    assert_eq!(drops.get(), 2);
+}
+
+#[test]
+fn ordinary_non_unpin_box_can_be_forgotten() {
+    let mut bump = Bump::new();
+    let boxed = Box::new_in(PhantomPinned, &bump);
+    std::mem::forget(boxed);
+    bump.reset();
+}
+
+#[test]
+fn ordinary_non_unpin_box_drops_once() {
+    struct NoPin<'a>(&'a Cell<usize>, PhantomPinned);
+    impl Drop for NoPin<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let bump = Bump::new();
+    let drops = Cell::new(0);
+    drop(Box::new_in(NoPin(&drops, PhantomPinned), &bump));
+    assert_eq!(drops.get(), 1);
+}
 
 #[cfg(feature = "collections")]
 #[derive(Clone, Debug, Mutate)]

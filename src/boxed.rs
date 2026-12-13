@@ -165,10 +165,22 @@ impl<'a, T> Box<'a, T> {
         Box(a.alloc(x).into(), PhantomData)
     }
 
-    /// Constructs a new `Pin<Box<T>>`. If `T` does not implement `Unpin`, then
-    /// `x` will be pinned in memory and unable to be moved.
+    /// Constructs a new `Pin<Box<T>>` for an `Unpin` value.
+    ///
+    /// A target that cannot be unpinned is rejected:
+    ///
+    /// ```compile_fail
+    /// use bumpalo::{boxed::Box, Bump};
+    /// use core::marker::PhantomPinned;
+    /// struct NoPin(PhantomPinned);
+    /// let arena = Bump::new();
+    /// let _ = Box::pin_in(NoPin(PhantomPinned), &arena);
+    /// ```
     #[inline(always)]
-    pub fn pin_in(x: T, a: &'a Bump) -> Pin<Box<'a, T>> {
+    pub fn pin_in(x: T, a: &'a Bump) -> Pin<Box<'a, T>>
+    where
+        T: Unpin,
+    {
         Box(a.alloc(x).into(), PhantomData).into()
     }
 
@@ -457,15 +469,21 @@ impl<'a, T: ?Sized + Hasher> Hasher for Box<'a, T> {
     }
 }
 
-impl<'a, T: ?Sized> From<Box<'a, T>> for Pin<Box<'a, T>> {
+impl<'a, T: ?Sized + Unpin> From<Box<'a, T>> for Pin<Box<'a, T>> {
     /// Converts a `Box<T>` into a `Pin<Box<T>>`.
     ///
     /// This conversion does not allocate on the heap and happens in place.
+    ///
+    /// ```compile_fail
+    /// use bumpalo::{boxed::Box, Bump};
+    /// use core::{marker::PhantomPinned, pin::Pin};
+    /// struct NoPin(PhantomPinned);
+    /// let arena = Bump::new();
+    /// let owner = Box::new_in(NoPin(PhantomPinned), &arena);
+    /// let _: Pin<Box<'_, NoPin>> = owner.into();
+    /// ```
     fn from(boxed: Box<'a, T>) -> Self {
-        // It's not possible to move or replace the insides of a `Pin<Box<T>>`
-        // when `T: !Unpin`,  so it's safe to pin it directly without any
-        // additional requirements.
-        unsafe { Pin::new_unchecked(boxed) }
+        Pin::new(boxed)
     }
 }
 
