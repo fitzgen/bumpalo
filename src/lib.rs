@@ -1096,6 +1096,49 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         }
     }
 
+    /// Try to place a value in a standard box allocated by this arena.
+    ///
+    /// Returns the original value alongside the allocation error on failure.
+    ///
+    /// The box keeps the arena borrowed until its last use:
+    ///
+    /// ```compile_fail
+    /// use bumpalo::Bump;
+    /// let mut arena = Bump::new();
+    /// let owner = arena.try_box(7_u64).ok().unwrap();
+    /// arena.reset();
+    /// assert_eq!(*owner, 7);
+    /// ```
+    ///
+    /// Its allocator reference prevents sending it to another thread:
+    ///
+    /// ```compile_fail
+    /// use bumpalo::Bump;
+    /// let arena = Bump::new();
+    /// let owner = arena.try_box(7_u64).ok().unwrap();
+    /// std::thread::scope(|scope| scope.spawn(move || drop(owner)).join().unwrap());
+    /// ```
+    #[cfg(feature = "allocator_api")]
+    pub fn try_box<'a, T: 'a>(
+        &'a self,
+        value: T,
+    ) -> Result<core_alloc::boxed::Box<T, &'a Bump<MIN_ALIGN>>, (AllocErr, T)> {
+        let arena: &'a Bump<MIN_ALIGN> = self;
+        let layout = Layout::new::<T>();
+        let memory = match <Bump<MIN_ALIGN> as Allocator>::allocate(arena, layout) {
+            Ok(memory) => memory,
+            Err(_) => return Err((AllocErr, value)),
+        };
+        let data = memory.cast::<T>();
+        // SAFETY: the allocator returned a nonnull, T-aligned region for this
+        // layout. Writing initializes it once, and from_raw_in immediately
+        // transfers ownership with the same arena allocator reference.
+        unsafe {
+            ptr::write(data.as_ptr(), value);
+            Ok(core_alloc::boxed::Box::from_raw_in(data.as_ptr(), arena))
+        }
+    }
+
     /// Reset this allocator to the state captured in a `RawCheckpoint`.
     ///
     /// This will deallocate any new chunks that have been allocated since the
