@@ -30,6 +30,19 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 #[test]
+fn uninit_mut_view_excludes_initialized_prefix() {
+    let bump = Bump::new();
+    let mut place = bump.emplace_slice_with_capacity::<&u8>(4);
+    place.push(&7);
+    let spare_len = place.capacity() - place.len();
+    let spare = place.as_uninit_mut();
+    assert_eq!(spare.len(), spare_len);
+    spare[0].write(&9);
+    assert_eq!(place.as_slice(), &[&7]);
+    assert_eq!(place.into_slice(), &[&7]);
+}
+
+#[test]
 fn emplace_single_roundtrip() -> CheckResult<Vec<u64>> {
     check().run(|values: &Vec<u64>| -> Result<(), String> {
         let bump = Bump::new();

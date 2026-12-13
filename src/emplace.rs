@@ -218,7 +218,9 @@ where
         unsafe { slice::from_raw_parts(self.base_ptr().cast::<MaybeUninit<T>>(), self.capacity) }
     }
 
-    /// Get the full capacity as an exclusive slice of `MaybeUninit<T>`.
+    /// Get the spare capacity as an exclusive slice of `MaybeUninit<T>`.
+    ///
+    /// The initialized prefix is available through `as_mut_slice`.
     ///
     /// ## Example
     ///
@@ -227,13 +229,21 @@ where
     ///
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice_with_capacity::<u32>(4);
+    /// place.push(7);
     /// place.as_uninit_mut()[0] = MaybeUninit::new(42);
+    /// assert_eq!(place.as_slice(), &[7]);
     /// drop(place);
     /// ```
     #[inline]
     pub fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<T>] {
+        // SAFETY: len <= capacity, and the allocation covers capacity elements.
+        // Only the tail is exposed, so safe callers cannot uninitialize the
+        // prefix that as_slice and finalization treat as live T values.
         unsafe {
-            slice::from_raw_parts_mut(self.base_ptr().cast::<MaybeUninit<T>>(), self.capacity)
+            slice::from_raw_parts_mut(
+                self.base_ptr().add(self.len).cast::<MaybeUninit<T>>(),
+                self.capacity - self.len,
+            )
         }
     }
 
@@ -243,9 +253,10 @@ where
     ///
     /// # Safety
     ///
-    /// All `self.len()` elements must have been written (e.g. via
-    /// [`push`](EmplaceSlice::push) or manual writes to
-    /// [`as_uninit_mut`](EmplaceSlice::as_uninit_mut)).
+    /// All `self.len()` elements must have been written. Elements added with
+    /// [`push`](EmplaceSlice::push) and the other appending methods are
+    /// written; [`as_uninit_mut`](EmplaceSlice::as_uninit_mut) exposes only
+    /// the spare capacity after them and does not change `len`.
     ///
     /// ## Example
     ///
