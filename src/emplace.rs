@@ -1,4 +1,4 @@
-use super::{oom, AllocErr, Bump, RewindGuard};
+use super::{oom, AllocError, Bump, RewindGuard};
 use core::alloc::Layout;
 use core::fmt;
 use core::mem::{self, MaybeUninit};
@@ -449,7 +449,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice_with_capacity::<u8>(16);
     /// place.push(1);
@@ -460,7 +460,7 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_shrink(&mut self, new_capacity: usize) -> Result<(), AllocErr> {
+    pub fn try_shrink(&mut self, new_capacity: usize) -> Result<(), AllocError> {
         if new_capacity >= self.capacity || mem::size_of::<T>() == 0 {
             return Ok(());
         }
@@ -507,7 +507,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice_with_capacity::<u8>(16);
     /// place.push(1);
@@ -518,11 +518,11 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_shrink_to_fit(&mut self) -> Result<(), AllocErr> {
+    pub fn try_shrink_to_fit(&mut self) -> Result<(), AllocError> {
         self.try_shrink(self.len)
     }
 
-    fn try_grow(&mut self, new_capacity: usize) -> Result<(), AllocErr> {
+    fn try_grow(&mut self, new_capacity: usize) -> Result<(), AllocError> {
         if new_capacity <= self.capacity {
             return Ok(());
         }
@@ -532,8 +532,8 @@ where
             return Ok(());
         }
 
-        let old_layout = Layout::array::<T>(self.capacity).map_err(|_| AllocErr)?;
-        let new_layout = Layout::array::<T>(new_capacity).map_err(|_| AllocErr)?;
+        let old_layout = Layout::array::<T>(self.capacity).map_err(|_| AllocError)?;
+        let new_layout = Layout::array::<T>(new_capacity).map_err(|_| AllocError)?;
 
         let ptr = self.inner.guard.ptr;
         let new_ptr = unsafe { self.bump().grow_internal(ptr, old_layout, new_layout)? };
@@ -575,7 +575,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.try_reserve(10)?;
@@ -585,8 +585,8 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_reserve(&mut self, additional: usize) -> Result<(), AllocErr> {
-        let needed = self.len.checked_add(additional).ok_or(AllocErr)?;
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        let needed = self.len.checked_add(additional).ok_or(AllocError)?;
         if needed <= self.capacity {
             return Ok(());
         }
@@ -629,7 +629,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.try_reserve_exact(5)?;
@@ -639,8 +639,8 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AllocErr> {
-        let needed = self.len.checked_add(additional).ok_or(AllocErr)?;
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AllocError> {
+        let needed = self.len.checked_add(additional).ok_or(AllocError)?;
         self.try_grow(needed)
     }
 
@@ -724,7 +724,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.try_extend(0..3)?;
@@ -734,13 +734,13 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_extend(&mut self, iter: impl IntoIterator<Item = T>) -> Result<(), AllocErr> {
+    pub fn try_extend(&mut self, iter: impl IntoIterator<Item = T>) -> Result<(), AllocError> {
         let iter = iter.into_iter();
         let (min, max) = iter.size_hint();
         self.try_reserve(max.unwrap_or(min))?;
         for element in iter {
             if self.try_push(element).is_err() {
-                return Err(AllocErr);
+                return Err(AllocError);
             }
         }
         Ok(())
@@ -778,7 +778,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.try_extend_from_slice_copy(&[1, 2, 3])?;
@@ -788,7 +788,7 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_extend_from_slice_copy(&mut self, src: &[T]) -> Result<(), AllocErr>
+    pub fn try_extend_from_slice_copy(&mut self, src: &[T]) -> Result<(), AllocError>
     where
         T: Copy,
     {
@@ -832,7 +832,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.try_extend_from_slice_clone(&[1, 2, 3])?;
@@ -842,7 +842,7 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_extend_from_slice_clone(&mut self, src: &[T]) -> Result<(), AllocErr>
+    pub fn try_extend_from_slice_clone(&mut self, src: &[T]) -> Result<(), AllocError>
     where
         T: Clone,
     {
@@ -886,7 +886,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let place = bump.emplace_slice::<u8>();
     /// let s = place.try_write_iter(0..5)?;
@@ -899,7 +899,7 @@ where
     pub fn try_write_iter(
         mut self,
         iter: impl IntoIterator<Item = T>,
-    ) -> Result<&'a mut [T], AllocErr> {
+    ) -> Result<&'a mut [T], AllocError> {
         self.try_extend(iter)?;
         Ok(self.into_mut_slice())
     }
@@ -936,7 +936,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let data = [1u8, 2, 3];
     /// let s = bump.emplace_slice_with_capacity(data.len()).try_copy_slice(&data)?;
@@ -946,7 +946,7 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_copy_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocErr>
+    pub fn try_copy_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocError>
     where
         T: Copy,
     {
@@ -990,7 +990,7 @@ where
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let data = [1u8, 2, 3];
     /// let s = bump.emplace_slice_with_capacity(data.len()).try_clone_slice(&data)?;
@@ -1000,7 +1000,7 @@ where
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_clone_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocErr>
+    pub fn try_clone_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocError>
     where
         T: Clone,
     {
@@ -1146,7 +1146,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_str();
     /// place.try_push_str("hello")?;
@@ -1156,7 +1156,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_push_str(&mut self, s: &str) -> Result<(), AllocErr> {
+    pub fn try_push_str(&mut self, s: &str) -> Result<(), AllocError> {
         self.inner.try_extend_from_slice_copy(s.as_bytes())
     }
 
@@ -1189,7 +1189,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_str();
     /// place.try_push('h')?;
@@ -1200,7 +1200,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_push(&mut self, c: char) -> Result<(), AllocErr> {
+    pub fn try_push(&mut self, c: char) -> Result<(), AllocError> {
         let mut buf = [0u8; 4];
         let s = c.encode_utf8(&mut buf);
         self.try_push_str(s)
@@ -1234,7 +1234,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let s = bump.emplace_str_with_capacity(5).try_write_str("hello")?;
     /// assert_eq!(s, "hello");
@@ -1243,7 +1243,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_write_str(mut self, s: &str) -> Result<&'a mut str, AllocErr> {
+    pub fn try_write_str(mut self, s: &str) -> Result<&'a mut str, AllocError> {
         self.try_push_str(s)?;
         Ok(self.into_str_mut())
     }

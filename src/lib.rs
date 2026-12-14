@@ -6,7 +6,6 @@
 #[doc(hidden)]
 pub extern crate alloc as core_alloc;
 
-mod alloc;
 mod emplace;
 
 use core::cell::Cell;
@@ -22,14 +21,13 @@ use core_alloc::alloc::{alloc, dealloc, Layout};
 
 use core_alloc::alloc::{AllocError, Allocator};
 
-pub use alloc::AllocErr;
 pub use emplace::{Emplace, EmplaceSlice, EmplaceStr};
 
 /// An error returned from [`Bump::try_alloc_try_with`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AllocOrInitError<E> {
     /// Indicates that the initial allocation failed.
-    Alloc(AllocErr),
+    Alloc(AllocError),
     /// Indicates that the initializer failed with the contained error after
     /// allocation.
     ///
@@ -37,8 +35,9 @@ pub enum AllocOrInitError<E> {
     /// released back to the allocator at this point.
     Init(E),
 }
-impl<E> From<AllocErr> for AllocOrInitError<E> {
-    fn from(e: AllocErr) -> Self {
+impl<E> From<AllocError> for AllocOrInitError<E> {
+    #[inline]
+    fn from(e: AllocError) -> Self {
         Self::Alloc(e)
     }
 }
@@ -575,8 +574,8 @@ struct NewChunkMemoryDetails {
 
 /// Wrapper around `Layout::from_size_align` that adds debug assertions.
 #[inline]
-fn layout_from_size_align(size: usize, align: usize) -> Result<Layout, AllocErr> {
-    Layout::from_size_align(size, align).map_err(|_| AllocErr)
+fn layout_from_size_align(size: usize, align: usize) -> Result<Layout, AllocError> {
+    Layout::from_size_align(size, align).map_err(|_| AllocError)
 }
 
 #[cold]
@@ -611,7 +610,7 @@ impl Bump<1> {
     /// let bump = bumpalo::Bump::try_new();
     /// # let _ = bump.unwrap();
     /// ```
-    pub fn try_new() -> Result<Self, AllocErr> {
+    pub fn try_new() -> Result<Self, AllocError> {
         Bump::try_with_capacity(0)
     }
 
@@ -640,13 +639,13 @@ impl Bump<1> {
     /// ## Example
     ///
     /// ```
-    /// # fn _foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn _foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::try_with_capacity(100)?;
     /// # let _ = bump;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn try_with_capacity(capacity: usize) -> Result<Self, AllocErr> {
+    pub fn try_with_capacity(capacity: usize) -> Result<Self, AllocError> {
         Self::try_with_min_align_and_capacity(capacity)
     }
 }
@@ -744,7 +743,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// # Example
     ///
     /// ```
-    /// # fn _foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn _foo() -> Result<(), std::alloc::AllocError> {
     /// type BumpAlign8 = bumpalo::Bump<8>;
     /// let mut bump = BumpAlign8::try_with_min_align_and_capacity(8 * 100)?;
     /// for x in 0..100_u64 {
@@ -764,7 +763,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// Panics on invalid minimum alignments.
     ///
     /// Panics if allocating the initial capacity fails.
-    pub fn try_with_min_align_and_capacity(capacity: usize) -> Result<Self, AllocErr> {
+    pub fn try_with_min_align_and_capacity(capacity: usize) -> Result<Self, AllocError> {
         assert!(
             MIN_ALIGN.is_power_of_two(),
             "MIN_ALIGN must be a power of two; found {MIN_ALIGN}"
@@ -785,11 +784,11 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
 
         let chunk_footer = unsafe {
             Self::new_chunk(
-                Self::new_chunk_memory_details(None, layout).ok_or(AllocErr)?,
+                Self::new_chunk_memory_details(None, layout).ok_or(AllocError)?,
                 layout,
                 EMPTY_CHUNK.get(),
             )
-            .ok_or(AllocErr)?
+            .ok_or(AllocError)?
         };
 
         Ok(Bump {
@@ -1258,7 +1257,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// # fn foo() -> Result<(), bumpalo::AllocErr> {
+    /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let x = bump.try_emplace::<u64>()?.write(42);
     /// assert_eq!(*x, 42);
@@ -1267,7 +1266,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// # foo().unwrap();
     /// ```
     #[inline(always)]
-    pub fn try_emplace<T>(&self) -> Result<Emplace<'_, T, MIN_ALIGN>, AllocErr> {
+    pub fn try_emplace<T>(&self) -> Result<Emplace<'_, T, MIN_ALIGN>, AllocError> {
         let layout = Layout::new::<T>();
         let guard = self.try_alloc_layout_with_rewind(layout)?;
         Ok(unsafe { Emplace::new(guard) })
@@ -1306,7 +1305,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
-    pub fn try_emplace_slice<T>(&self) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocErr> {
+    pub fn try_emplace_slice<T>(&self) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocError> {
         self.try_emplace_slice_with_capacity(1)
     }
 
@@ -1344,13 +1343,13 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn try_emplace_slice_with_capacity<T>(
         &self,
         capacity: usize,
-    ) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocErr> {
+    ) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocError> {
         if mem::size_of::<T>() == 0 {
             let layout = Layout::new::<T>();
             let guard = self.try_alloc_layout_with_rewind(layout)?;
             return Ok(unsafe { EmplaceSlice::new(guard, usize::MAX) });
         }
-        let layout = Layout::array::<T>(capacity).map_err(|_| AllocErr)?;
+        let layout = Layout::array::<T>(capacity).map_err(|_| AllocError)?;
         let guard = self.try_alloc_layout_with_rewind(layout)?;
         Ok(unsafe { EmplaceSlice::new(guard, capacity) })
     }
@@ -1382,7 +1381,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
-    pub fn try_emplace_str(&self) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocErr> {
+    pub fn try_emplace_str(&self) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocError> {
         let slice = self.try_emplace_slice::<u8>()?;
         Ok(unsafe { EmplaceStr::new(slice) })
     }
@@ -1417,7 +1416,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn try_emplace_str_with_capacity(
         &self,
         capacity: usize,
-    ) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocErr> {
+    ) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocError> {
         let slice = self.try_emplace_slice_with_capacity::<u8>(capacity)?;
         Ok(unsafe { EmplaceStr::new(slice) })
     }
@@ -1447,11 +1446,11 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Errors if reserving space matching `layout` fails.
     #[inline(always)]
-    pub fn try_alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, AllocErr> {
+    pub fn try_alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, AllocError> {
         if let Some(p) = self.try_alloc_layout_fast(layout) {
             Ok(p)
         } else {
-            self.alloc_layout_slow(layout).ok_or(AllocErr)
+            self.alloc_layout_slow(layout).ok_or(AllocError)
         }
     }
 
@@ -1639,7 +1638,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     fn try_alloc_layout_with_rewind(
         &self,
         layout: Layout,
-    ) -> Result<RewindGuard<'_, MIN_ALIGN>, AllocErr> {
+    ) -> Result<RewindGuard<'_, MIN_ALIGN>, AllocError> {
         let checkpoint = self.raw_checkpoint();
         let ptr = self.try_alloc_layout(layout)?;
         Ok(unsafe { RewindGuard::new(self, ptr, checkpoint) })
@@ -1832,7 +1831,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<u8>, AllocErr> {
+    ) -> Result<NonNull<u8>, AllocError> {
         // If the new layout demands greater alignment than the old layout has,
         // then either
         //
@@ -1928,11 +1927,11 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<u8>, AllocErr> {
+    ) -> Result<NonNull<u8>, AllocError> {
         let old_size = old_layout.size();
 
         let new_size = new_layout.size();
-        let new_size = round_up_to(new_size, MIN_ALIGN).ok_or(AllocErr)?;
+        let new_size = round_up_to(new_size, MIN_ALIGN).ok_or(AllocError)?;
 
         let align_is_compatible = old_layout.align() >= new_layout.align();
 
@@ -2035,39 +2034,6 @@ impl<const MIN_ALIGN: usize> iter::FusedIterator for ChunkRawIter<'_, MIN_ALIGN>
 #[cold]
 fn oom() -> ! {
     panic!("out of memory")
-}
-
-unsafe impl<'a, const MIN_ALIGN: usize> alloc::Alloc for &'a Bump<MIN_ALIGN> {
-    #[inline(always)]
-    unsafe fn alloc(&mut self, layout: Layout) -> Result<NonNull<u8>, AllocErr> {
-        self.try_alloc_layout(layout)
-    }
-
-    #[inline]
-    unsafe fn dealloc(&mut self, ptr: NonNull<u8>, layout: Layout) {
-        Bump::<MIN_ALIGN>::dealloc(self, ptr, layout);
-    }
-
-    #[inline]
-    unsafe fn realloc(
-        &mut self,
-        ptr: NonNull<u8>,
-        old_layout: Layout,
-        new_size: usize,
-    ) -> Result<NonNull<u8>, AllocErr> {
-        let old_size = old_layout.size();
-        let new_layout = layout_from_size_align(new_size, old_layout.align())?;
-
-        if old_size == 0 {
-            return self.try_alloc_layout(new_layout);
-        }
-
-        if new_size <= old_size {
-            Bump::shrink(self, ptr, old_layout, new_layout)
-        } else {
-            Bump::grow_internal(self, ptr, old_layout, new_layout)
-        }
-    }
 }
 
 /// This function tests that Bump isn't Sync.
@@ -2187,7 +2153,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(x, Ok(&mut "hello"));
     /// ```
     #[inline(always)]
-    pub fn try_alloc<T>(&self, val: T) -> Result<&mut T, AllocErr> {
+    pub fn try_alloc<T>(&self, val: T) -> Result<&mut T, AllocError> {
         Ok(self.try_emplace()?.write(val))
     }
 
@@ -2234,7 +2200,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(x, Ok(&mut "hello"));
     /// ```
     #[inline(always)]
-    pub fn try_alloc_with<F, T>(&self, f: F) -> Result<&mut T, AllocErr>
+    pub fn try_alloc_with<F, T>(&self, f: F) -> Result<&mut T, AllocError>
     where
         F: FnOnce() -> T,
     {
@@ -2363,10 +2329,10 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// let bump = bumpalo::Bump::new();
     /// bump.set_allocation_limit(Some(4));
     /// let x = bump.try_alloc_slice_copy(&[1, 2, 3, 4, 5, 6]);
-    /// assert_eq!(x, Err(bumpalo::AllocErr)); // too big
+    /// assert_eq!(x, Err(std::alloc::AllocError)); // too big
     /// ```
     #[inline(always)]
-    pub fn try_alloc_slice_copy<T>(&self, src: &[T]) -> Result<&mut [T], AllocErr>
+    pub fn try_alloc_slice_copy<T>(&self, src: &[T]) -> Result<&mut [T], AllocError>
     where
         T: Copy,
     {
@@ -2409,7 +2375,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
 
     /// Like `alloc_slice_clone` but does not panic on failure.
     #[inline(always)]
-    pub fn try_alloc_slice_clone<T>(&self, src: &[T]) -> Result<&mut [T], AllocErr>
+    pub fn try_alloc_slice_clone<T>(&self, src: &[T]) -> Result<&mut [T], AllocError>
     where
         T: Clone,
     {
@@ -2448,10 +2414,10 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// let bump = bumpalo::Bump::new();
     /// bump.set_allocation_limit(Some(5));
     /// let hello = bump.try_alloc_str("hello world");
-    /// assert_eq!(Err(bumpalo::AllocErr), hello);
+    /// assert_eq!(Err(std::alloc::AllocError), hello);
     /// ```
     #[inline(always)]
-    pub fn try_alloc_str(&self, src: &str) -> Result<&mut str, AllocErr> {
+    pub fn try_alloc_str(&self, src: &str) -> Result<&mut str, AllocError> {
         self.try_emplace_str_with_capacity(src.len())?
             .try_write_str(src)
     }
@@ -2543,14 +2509,14 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// let bump = bumpalo::Bump::new();
     /// bump.set_allocation_limit(Some(4));
     /// let x = bump.try_alloc_slice_fill_with(10, |i| 5 * (i + 1));
-    /// assert_eq!(x, Err(bumpalo::AllocErr));
+    /// assert_eq!(x, Err(std::alloc::AllocError));
     /// ```
     #[inline(always)]
     pub fn try_alloc_slice_fill_with<T, F>(
         &self,
         len: usize,
         mut f: F,
-    ) -> Result<&mut [T], AllocErr>
+    ) -> Result<&mut [T], AllocError>
     where
         F: FnMut(usize) -> T,
     {
@@ -2588,7 +2554,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         &self,
         len: usize,
         value: T,
-    ) -> Result<&mut [T], AllocErr> {
+    ) -> Result<&mut [T], AllocError> {
         self.try_alloc_slice_fill_with(len, |_| value)
     }
 
@@ -2622,7 +2588,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         &self,
         len: usize,
         value: &T,
-    ) -> Result<&mut [T], AllocErr> {
+    ) -> Result<&mut [T], AllocError> {
         self.try_alloc_slice_fill_with(len, |_| value.clone())
     }
 
@@ -2708,7 +2674,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(x, [4, 9, 25]);
     /// ```
     #[inline(always)]
-    pub fn try_alloc_slice_fill_iter<T, I>(&self, iter: I) -> Result<&mut [T], AllocErr>
+    pub fn try_alloc_slice_fill_iter<T, I>(&self, iter: I) -> Result<&mut [T], AllocError>
     where
         I: IntoIterator<Item = T>,
         I::IntoIter: ExactSizeIterator,
@@ -2747,7 +2713,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn try_alloc_slice_fill_default<T: Default>(
         &self,
         len: usize,
-    ) -> Result<&mut [T], AllocErr> {
+    ) -> Result<&mut [T], AllocError> {
         self.try_alloc_slice_fill_with(len, |_| T::default())
     }
 }
@@ -2785,99 +2751,5 @@ mod tests {
             b.allocated_bytes_including_metadata(),
             DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER + FOOTER_SIZE
         );
-    }
-
-    // Uses private `alloc` module.
-    #[test]
-    fn test_realloc() {
-        use crate::alloc::Alloc;
-
-        unsafe {
-            const CAPACITY: usize = DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER;
-            let mut b = Bump::<1>::with_min_align_and_capacity(CAPACITY);
-
-            // `realloc` doesn't shrink allocations that aren't "worth it".
-            let layout = Layout::from_size_align(100, 1).unwrap();
-            let p = b.alloc_layout(layout);
-            let q = (&b).realloc(p, layout, 51).unwrap();
-            assert_eq!(p, q);
-            b.reset();
-
-            // `realloc` will shrink allocations that are "worth it".
-            let layout = Layout::from_size_align(100, 1).unwrap();
-            let p = b.alloc_layout(layout);
-            let q = (&b).realloc(p, layout, 50).unwrap();
-            assert!(p != q);
-            b.reset();
-
-            // `realloc` will reuse the last allocation when growing.
-            let layout = Layout::from_size_align(10, 1).unwrap();
-            let p = b.alloc_layout(layout);
-            let q = (&b).realloc(p, layout, 11).unwrap();
-            assert_eq!(q.as_ptr() as usize, p.as_ptr() as usize - 1);
-            b.reset();
-
-            // `realloc` will allocate a new chunk when growing the last
-            // allocation, if need be.
-            let layout = Layout::from_size_align(1, 1).unwrap();
-            let p = b.alloc_layout(layout);
-            let q = (&b).realloc(p, layout, CAPACITY + 1).unwrap();
-            assert_ne!(q.as_ptr() as usize, p.as_ptr() as usize - CAPACITY);
-            b.reset();
-
-            // `realloc` will allocate and copy when reallocating anything that
-            // wasn't the last allocation.
-            let layout = Layout::from_size_align(1, 1).unwrap();
-            let p = b.alloc_layout(layout);
-            let _ = b.alloc_layout(layout);
-            let q = (&b).realloc(p, layout, 2).unwrap();
-            assert!(q.as_ptr() as usize != p.as_ptr() as usize - 1);
-            b.reset();
-        }
-    }
-
-    // Uses private `alloc` module.
-    #[test]
-    fn realloc_old_size_zero() {
-        use crate::alloc::Alloc;
-
-        let bump = Bump::new();
-
-        let old_layout = Layout::from_size_align(0, 1).unwrap();
-        let old_ptr = bump.alloc_layout(old_layout);
-        let new_size = 64;
-        let new_ptr = unsafe { (&bump).realloc(old_ptr, old_layout, new_size).unwrap() };
-        let new_ptr = new_ptr.as_ptr().cast::<u8>();
-
-        // Write to and read from the pointer. If it is invalid, then MIRI will
-        // complain.
-        unsafe {
-            for i in 0..new_size {
-                *new_ptr.add(i) = 0xAB;
-            }
-            for i in 0..new_size {
-                assert_eq!(*new_ptr.add(i), 0xAB);
-            }
-        }
-    }
-
-    // Uses our private `alloc` module.
-    #[test]
-    fn invalid_read() {
-        use alloc::Alloc;
-
-        let mut b = &Bump::new();
-
-        unsafe {
-            let l1 = Layout::from_size_align(12000, 4).unwrap();
-            let p1 = Alloc::alloc(&mut b, l1).unwrap();
-
-            let l2 = Layout::from_size_align(1000, 4).unwrap();
-            Alloc::alloc(&mut b, l2).unwrap();
-
-            let p1 = b.realloc(p1, l1, 24000).unwrap();
-            let l3 = Layout::from_size_align(24000, 4).unwrap();
-            b.realloc(p1, l3, 48000).unwrap();
-        }
     }
 }
