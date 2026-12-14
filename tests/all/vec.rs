@@ -73,11 +73,11 @@ fn recursive_vecs() {
     }
 
     let bump = Bump::new();
-    let node1: &Node = bump.alloc(Node {
+    let node1: &Node = bump.emplace().write(Node {
         myself: Cell::new(None),
         edges: Cell::new(BumpVec::new_in(&bump)),
     });
-    let node2: &Node = bump.alloc(Node {
+    let node2: &Node = bump.emplace().write(Node {
         myself: Cell::new(None),
         edges: Cell::new(BumpVec::new_in(&bump)),
     });

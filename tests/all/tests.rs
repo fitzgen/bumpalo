@@ -19,7 +19,7 @@ fn can_iterate_over_allocated_things() {
     let mut last = None;
 
     for i in 0..MAX {
-        let this = bump.alloc(i);
+        let this = bump.emplace().write(i);
         assert_eq!(*this, i);
         let this = this as *const _ as usize;
 
@@ -69,7 +69,7 @@ fn can_iterate_over_allocated_things() {
 #[should_panic(expected = "out of memory")]
 fn oom_instead_of_bump_pointer_overflow() {
     let bump = Bump::new();
-    let x = bump.alloc(0_u8);
+    let x = bump.emplace().write(0_u8);
     let p = x as *mut u8 as usize;
 
     // Prevent bump from allocating a new chunk.
@@ -119,7 +119,7 @@ fn alloc_slice_copy() {
     let b = Bump::new();
 
     let src: &[u16] = &[0xFEED, 0xFACE, 0xA7, 0xCAFE];
-    let dst = b.alloc_slice_copy(src);
+    let dst = b.emplace_slice().copy_slice(src);
 
     assert_eq!(src, dst);
 }
@@ -129,7 +129,7 @@ fn alloc_slice_clone() {
     let b = Bump::new();
 
     let src = vec![vec![0], vec![1, 2], vec![3, 4, 5], vec![6, 7, 8, 9]];
-    let dst = b.alloc_slice_clone(&src);
+    let dst = b.emplace_slice().clone_slice(&src);
 
     assert_eq!(src, dst);
 }
@@ -150,7 +150,7 @@ where
         let mut b = Bump::<1>::with_min_align_and_capacity(initial_size);
 
         for v in iter.clone() {
-            b.alloc(v);
+            b.emplace().write(v);
         }
 
         let mut pushed_values = b.iter_allocated_chunks().flat_map(|c| {
@@ -187,7 +187,7 @@ fn test_reset() {
     let mut b = Bump::new();
 
     for i in 0u64..10_000 {
-        b.alloc(i);
+        b.emplace().write(i);
     }
 
     assert!(b.iter_allocated_chunks().count() > 1);
@@ -198,7 +198,7 @@ fn test_reset() {
     b.reset();
     assert_eq!(
         end - mem::size_of::<u64>(),
-        b.alloc(0u64) as *const u64 as usize
+        b.emplace().write(0u64) as *const u64 as usize
     );
     assert_eq!(b.iter_allocated_chunks().count(), 1);
 }
@@ -220,7 +220,7 @@ fn test_alignment() {
 fn test_chunk_capacity() {
     let b = Bump::with_capacity(512);
     let orig_capacity = b.chunk_capacity();
-    b.alloc(true);
+    b.emplace().write(true);
     assert!(b.chunk_capacity() < orig_capacity);
 }
 
@@ -252,7 +252,7 @@ fn test_debug_assert_data_le_bump_ptr_pr_313() {
 #[test]
 fn test_debug_assert_ptr_align_pr_313() {
     let bump = Bump::<16>::with_min_align();
-    bump.alloc(0u8);
+    bump.emplace().write(0u8);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn checkpoint_after_shrink_realloc() {
 
     // Allocate again after the reset. This must not overlap with the
     // still-live shrunk allocation, nor trigger UB.
-    let after = bump.alloc(42u8);
+    let after = bump.emplace().write(42u8);
     assert_eq!(*after, 42);
 }
 
@@ -302,7 +302,7 @@ fn emplace_drop_after_intervening_alloc() {
     let place = bump.emplace::<u64>();
 
     // Make an intervening allocation.
-    let x = bump.alloc(0x12345678u64);
+    let x = bump.emplace().write(0x12345678u64);
 
     // Drop the emplace without finalizing. The inner `RewindGuard` fires but
     // its pointer is not the most recent allocation, so it cannot rewind
@@ -366,7 +366,7 @@ fn emplace_drop_after_intervening_chunk_alloc() {
     let count = 256usize;
     let mut ptrs = vec![];
     for i in 0..count {
-        let r: &mut usize = bump.alloc(i);
+        let r: &mut usize = bump.emplace().write(i);
         let p: NonNull<usize> = NonNull::from(r);
         ptrs.push(p);
     }
@@ -392,7 +392,7 @@ fn emplace_drop_after_intervening_chunk_alloc() {
 fn zst_alloc_from_fresh_bump_does_not_race() {
     let t = std::thread::spawn(|| {
         let bump = Bump::new();
-        let x = bump.alloc(7u64);
+        let x = bump.emplace().write(7u64);
         assert_eq!(*x, 7);
     });
 
@@ -400,7 +400,7 @@ fn zst_alloc_from_fresh_bump_does_not_race() {
 
     // Fresh `Bump`s share a static empty chunk, so ZST allocations must not
     // write to it. Miri detects the data race if they do.
-    bump.alloc(());
+    bump.emplace().write(());
 
     t.join().unwrap();
 }
@@ -409,7 +409,7 @@ fn zst_alloc_from_fresh_bump_does_not_race() {
 fn reset_to_raw_checkpoint_on_fresh_bump_does_not_race() {
     let t = std::thread::spawn(|| {
         let bump = Bump::new();
-        let x = bump.alloc(7u64);
+        let x = bump.emplace().write(7u64);
         assert_eq!(*x, 7);
     });
 

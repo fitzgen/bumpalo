@@ -59,7 +59,7 @@ struct Doggo {
 let bump = Bump::new();
 
 // Allocate values into the arena.
-let scooter = bump.alloc(Doggo {
+let scooter = bump.emplace().write(Doggo {
     cuteness: u64::MAX,
     age: 8,
     scritches_required: true,
@@ -85,7 +85,7 @@ use bumpalo::Bump;
 
 // Serialize with serde_json
 let bump = Bump::new();
-let value = bump.alloc(42);
+let value = bump.emplace().write(42);
 assert_eq!(serde_json::to_string(value).unwrap(), "42");
 ```
 

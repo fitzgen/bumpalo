@@ -166,8 +166,8 @@ fn main() {
             "test try_alloc with and without global allocation failures",
             || {
                 test_static_size_alloc(
-                    |bump| assert!(bump.try_alloc(1u8).is_ok()),
-                    |bump| assert!(bump.try_alloc(1u8).is_err()),
+                    |bump| assert!(bump.try_emplace().map(|place| place.write(1u8)).is_ok()),
+                    |bump| assert!(bump.try_emplace().map(|place| place.write(1u8)).is_err()),
                 );
             },
         ),
@@ -175,8 +175,18 @@ fn main() {
             "test try_alloc_with with and without global allocation failures",
             || {
                 test_static_size_alloc(
-                    |bump| assert!(bump.try_alloc_with(|| 1u8).is_ok()),
-                    |bump| assert!(bump.try_alloc_with(|| 1u8).is_err()),
+                    |bump| {
+                        assert!(bump
+                            .try_emplace()
+                            .map(|place| place.write((|| 1u8)()))
+                            .is_ok())
+                    },
+                    |bump| {
+                        assert!(bump
+                            .try_emplace()
+                            .map(|place| place.write((|| 1u8)()))
+                            .is_err())
+                    },
                 );
             },
         ),
@@ -184,8 +194,20 @@ fn main() {
             "test try_alloc_try_with (Ok) with and without global allocation failures",
             || {
                 test_static_size_alloc(
-                    |bump| assert!(bump.try_alloc_try_with::<_, _, ()>(|| Ok(1u8)).is_ok()),
-                    |bump| assert!(bump.try_alloc_try_with::<_, _, ()>(|| Ok(1u8)).is_err()),
+                    |bump| {
+                        assert!(bump
+                            .try_emplace()
+                            .map_err(AllocOrInitError::<u8>::Alloc)
+                            .map(|place| place.write(1u8))
+                            .is_ok())
+                    },
+                    |bump| {
+                        assert!(bump
+                            .try_emplace()
+                            .map_err(AllocOrInitError::<u8>::Alloc)
+                            .map(|place| place.write(1u8))
+                            .is_err())
+                    },
                 );
             },
         ),
@@ -195,13 +217,17 @@ fn main() {
                 test_static_size_alloc(
                     |bump| {
                         assert!(matches!(
-                            bump.try_alloc_try_with::<_, u8, _>(|| Err(())),
+                            bump.try_emplace::<u8>()
+                                .map_err(AllocOrInitError::Alloc)
+                                .and_then(|_| Err::<(), _>(AllocOrInitError::Init(()))),
                             Err(AllocOrInitError::Init(_))
                         ));
                     },
                     |bump| {
                         assert!(matches!(
-                            bump.try_alloc_try_with::<_, u8, _>(|| Err(())),
+                            bump.try_emplace::<u8>()
+                                .map_err(AllocOrInitError::Alloc)
+                                .and_then(|_| Err::<(), _>(AllocOrInitError::Init(()))),
                             Err(AllocOrInitError::Alloc(_))
                         ));
                     },

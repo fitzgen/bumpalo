@@ -1,4 +1,5 @@
 use criterion::*;
+use bumpalo::AllocOrInitError;
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -11,7 +12,7 @@ fn alloc<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.alloc(black_box(Default::default()));
+        let val: &mut T = arena.emplace().write(black_box(Default::default()));
         black_box(val);
     }
 }
@@ -20,7 +21,7 @@ fn alloc_with<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.alloc_with(|| black_box(Default::default()));
+        let val: &mut T = arena.emplace().write((|| black_box(Default::default()))());
         black_box(val);
     }
 }
@@ -29,7 +30,8 @@ fn alloc_try_with<T: Default, E>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> = arena.alloc_try_with(|| black_box(Ok(Default::default())));
+        let val: Result<&mut T, E> =
+            ((|| black_box(Ok(Default::default())))()).map(|value| arena.emplace().write(value));
         let _ = black_box(val);
     }
 }
@@ -39,7 +41,8 @@ fn alloc_try_with_err<T, E: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> = arena.alloc_try_with(|| black_box(Err(Default::default())));
+        let val: Result<&mut T, E> =
+            ((|| black_box(Err(Default::default())))()).map(|value| arena.emplace().write(value));
         let _ = black_box(val);
     }
 }
@@ -48,7 +51,9 @@ fn try_alloc<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, _> = arena.try_alloc(black_box(Default::default()));
+        let val: Result<&mut T, _> = arena
+            .try_emplace()
+            .map(|place| place.write(black_box(Default::default())));
         let _ = black_box(val);
     }
 }
@@ -57,7 +62,9 @@ fn try_alloc_with<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, _> = arena.try_alloc_with(|| black_box(Default::default()));
+        let val: Result<&mut T, _> = arena
+            .try_emplace()
+            .map(|place| place.write((|| black_box(Default::default()))()));
         let _ = black_box(val);
     }
 }
@@ -66,8 +73,14 @@ fn try_alloc_try_with<T: Default, E>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> =
-            arena.try_alloc_try_with(|| black_box(Ok(Default::default())));
+        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
+            .try_emplace()
+            .map_err(AllocOrInitError::Alloc)
+            .and_then(|place| {
+                ((|| black_box(Ok(Default::default())))())
+                    .map_err(AllocOrInitError::Init)
+                    .map(|value| place.write(value))
+            });
         let _ = black_box(val);
     }
 }
@@ -77,8 +90,14 @@ fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> =
-            arena.try_alloc_try_with(|| black_box(Err(Default::default())));
+        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
+            .try_emplace()
+            .map_err(AllocOrInitError::Alloc)
+            .and_then(|place| {
+                ((|| black_box(Err(Default::default())))())
+                    .map_err(AllocOrInitError::Init)
+                    .map(|value| place.write(value))
+            });
         let _ = black_box(val);
     }
 }

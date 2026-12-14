@@ -27,6 +27,7 @@ jobs:
       matrix:
         rust_channel: ["stable", "beta", "nightly", "1.100.1"]
         feature_set: [""]
+        test_args: [""]
         include:
           - rust_channel: "stable"
             feature_set: "--all-features"
@@ -36,6 +37,9 @@ jobs:
             feature_set: "--features std"
           - rust_channel: "stable"
             feature_set: "--no-default-features"
+          - rust_channel: "stable"
+            feature_set: ""
+            test_args: "--release"
 
     runs-on: ubuntu-latest
     steps:
@@ -46,10 +50,8 @@ jobs:
 
     - uses: actions/checkout@v4
 
-    - name: Run tests (no features)
-      run: cargo test --verbose
-    - name: Run tests (features)
-      run: cargo test --verbose ${{matrix.feature_set}}
+    - name: Run tests
+      run: cargo test --verbose ${{matrix.feature_set}} ${{matrix.test_args}}
 
   miri:
     runs-on: ubuntu-latest

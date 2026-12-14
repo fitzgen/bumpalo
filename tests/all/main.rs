@@ -1,16 +1,13 @@
-mod alloc_fill;
-mod alloc_try_with;
-mod alloc_with;
 mod allocation_limit;
 mod allocator_api;
 mod boxed;
 mod capacity;
 mod check;
 mod emplace;
+#[cfg(not(debug_assertions))]
+mod large_values_do_not_overflow_stack;
 mod quickchecks;
 mod tests;
-mod try_alloc_try_with;
-mod try_alloc_with;
 mod vec;
 
 fn main() {}

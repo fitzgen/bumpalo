@@ -16,7 +16,6 @@ use core::marker::PhantomData;
 use core::mem;
 use core::ptr::{self, NonNull};
 use core::slice;
-use core::str;
 use core_alloc::alloc::{alloc, dealloc, Layout};
 
 use core_alloc::alloc::{AllocError, Allocator};
@@ -155,11 +154,11 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// let bump = Bump::new();
 ///
 /// // Allocate values into the arena.
-/// let forty_two = bump.alloc(42);
+/// let forty_two = bump.emplace().write(42);
 /// assert_eq!(*forty_two, 42);
 ///
 /// // Mutable references are returned from allocation.
-/// let mut s = bump.alloc("bumpalo");
+/// let mut s = bump.emplace().write("bumpalo");
 /// *s = "the bump allocator; and also is a buffalo";
 /// ```
 ///
@@ -167,14 +166,15 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 ///
 /// `Bump` has a number of "emplace" methods that separate allocation from
 /// initialization. This is useful in certain edge-cases related to compiler
-/// optimizations. For example, `bump.alloc(x)` is semantically creating `x` on
-/// the stack, and then allocating space within `bump` for it, and then moving
-/// it into that space. However, the sequence we want is for the space to be
-/// allocated in `bump` and then for `x` constructed directly in that allocated
-/// space. Sometimes the compiler can do that for us. But in many cases, it does
-/// not or cannot. The "emplace" methods let us make the desired sequencing
-/// explicit and subsequently allows the compiler to optimize the code such that
-/// it constructs `x` directly inside the allocated space in many more cases.
+/// optimizations. For example, `Box::new_in(x, &bump)` is semantically creating
+/// `x` on the stack, and then allocating space within `bump` for it, and then
+/// moving it into that space. However, the sequence we want is for the space to
+/// be allocated in `bump` and then for `x` constructed directly in that
+/// allocated space. Sometimes the compiler can automatically optimize the
+/// original sequence into the desired one for us. But in many cases, it
+/// cannot. The "emplace" methods let us make the desired sequencing explicit
+/// and subsequently allows the compiler to optimize the code such that it
+/// constructs `x` directly inside the allocated space in many more cases.
 ///
 /// ```
 /// use bumpalo::Bump;
@@ -237,58 +237,6 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// * [`EmplaceSlice`]
 /// * [`EmplaceStr`]
 ///
-/// ## Allocation Helper Methods
-///
-/// There are various allocation methods on `Bump`, for a variety of
-/// combinations of (in)fallible allocation and initialization. These methods
-/// are all built on top of the emplace APIs, and often using the emplace APIs
-/// is cleaner, but sometimes it is nice to have a single method that does
-/// everything at once.
-///
-/// The allocation helper methods, and their equivalent emplace calls, are
-/// summarized in the following table:
-///
-/// <table>
-///   <thead>
-///     <tr>
-///       <th></th>
-///       <th colspan="2">Infallible Allocation</th>
-///       <th colspan="2">Fallible Allocation</th>
-///     </tr>
-///     <tr>
-///       <th></th>
-///       <th><code>Emplace</code> API</th>
-///       <th><code>*alloc*</code> Method</th>
-///       <th><code>Emplace</code> API</th>
-///       <th><code>*alloc*</code> Method</th>
-///     </tr>
-///   </thead>
-///   <tbody>
-///     <tr>
-///       <th>By Value</th>
-///       <td><code>bump.emplace().write(value)</code></td>
-///       <td><a href="#method.alloc"><code>alloc</code></a></td>
-///       <td><code>bump.try_emplace()?.write(value)</code></td>
-///       <td><a href="#method.try_alloc"><code>try_alloc</code></a></td>
-///     </tr>
-///     <tr>
-///       <th>Infallible Initializer Function</th>
-///       <td><code>bump.emplace().write(f())</code></td>
-///       <td><a href="#method.alloc_with"><code>alloc_with</code></a></td>
-///       <td><code>bump.try_emplace()?.write(f())</code></td>
-///       <td><a href="#method.try_alloc_with"><code>try_alloc_with</code></a></td>
-///     </tr>
-///     <tr>
-///       <th>Fallible Initializer Function</th>
-///       <td><code>bump.emplace().write(f()?)</code></td>
-///       <td><a href="#method.alloc_try_with"><code>alloc_try_with</code></a></td>
-///       <td><code>bump.try_emplace()?.write(f()?)</code></td>
-///       <td><a href="#method.try_alloc_try_with"><code>try_alloc_try_with</code></a></td>
-///     </tr>
-///   <tbody>
-///   </tbody>
-/// </table>
-///
 /// ## `Bump` Allocation Limits
 ///
 /// `bumpalo` supports setting a limit on the maximum bytes of memory that can
@@ -305,7 +253,7 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// assert_eq!(bump.allocation_limit(), None);
 /// bump.set_allocation_limit(Some(0));
 ///
-/// assert!(bump.try_alloc(5).is_err());
+/// assert!(bump.try_emplace().map(|place| place.write(5)).is_err());
 ///
 /// bump.set_allocation_limit(Some(6));
 /// assert_eq!(bump.allocation_limit(), Some(6));
@@ -666,7 +614,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// type BumpAlign8 = bumpalo::Bump<8>;
     /// let bump = BumpAlign8::with_min_align();
     /// for x in 0..u8::MAX {
-    ///     let x = bump.alloc(x);
+    ///     let x = bump.emplace().write(x);
     ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
     /// }
     /// ```
@@ -712,7 +660,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// type BumpAlign8 = bumpalo::Bump<8>;
     /// let mut bump = BumpAlign8::with_min_align_and_capacity(8 * 100);
     /// for x in 0..100_u64 {
-    ///     let x = bump.alloc(x);
+    ///     let x = bump.emplace().write(x);
     ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
     /// }
     /// assert_eq!(
@@ -747,7 +695,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// type BumpAlign8 = bumpalo::Bump<8>;
     /// let mut bump = BumpAlign8::try_with_min_align_and_capacity(8 * 100)?;
     /// for x in 0..100_u64 {
-    ///     let x = bump.alloc(x);
+    ///     let x = bump.emplace().write(x);
     ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
     /// }
     /// assert_eq!(
@@ -849,7 +797,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// bump.set_allocation_limit(Some(0));
     ///
-    /// assert!(bump.try_alloc(5).is_err());
+    /// assert!(bump.try_emplace().map(|place| place.write(5)).is_err());
     /// ```
     pub fn set_allocation_limit(&self, limit: Option<usize>) {
         self.allocation_limit.set(limit);
@@ -1013,7 +961,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// // Allocate a bunch of things.
     /// {
     ///     for i in 0..100 {
-    ///         bump.alloc(i);
+    ///         bump.emplace().write(i);
     ///     }
     /// }
     ///
@@ -1023,7 +971,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// // Allocate some new things in the space previously occupied by the
     /// // original things.
     /// for j in 200..400 {
-    ///     bump.alloc(j);
+    ///     bump.emplace().write(j);
     /// }
     ///```
     pub fn reset(&mut self) {
@@ -1108,20 +1056,20 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// let bump = bumpalo::Bump::new();
     ///
     /// let before_a = bump.raw_checkpoint();
-    /// let a = bump.alloc('a');
+    /// let a = bump.emplace().write('a');
     ///
     /// assert_eq!(*a, 'a'); // okay
     ///
     /// {
     ///     let before_b = bump.raw_checkpoint();
-    ///     let b = bump.alloc('b');
+    ///     let b = bump.emplace().write('b');
     ///
     ///     assert_eq!(*a, 'a'); // okay
     ///     assert_eq!(*b, 'b'); // okay
     ///
     ///     {
     ///         let before_c = bump.raw_checkpoint();
-    ///         let c = bump.alloc('c');
+    ///         let c = bump.emplace().write('c');
     ///
     ///         assert_eq!(*a, 'a'); // okay
     ///         assert_eq!(*b, 'b'); // okay
@@ -1692,7 +1640,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// // Allocate a bunch of `i32`s in this bump arena, potentially causing
     /// // additional memory chunks to be reserved.
     /// for i in 0..10000 {
-    ///     bump.alloc(i);
+    ///     bump.emplace().write(i);
     /// }
     ///
     /// // Iterate over each chunk we've bump allocated into. This is safe
@@ -1711,9 +1659,9 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// // then 'a'.
     ///
     /// bump.reset();
-    /// bump.alloc(b'a');
-    /// bump.alloc(b'b');
-    /// bump.alloc(b'c');
+    /// bump.emplace().write(b'a');
+    /// bump.emplace().write(b'b');
+    /// bump.emplace().write(b'c');
     ///
     /// assert_eq!(bump.iter_allocated_chunks().count(), 1);
     /// let chunk = bump.iter_allocated_chunks().nth(0).unwrap();
@@ -1778,7 +1726,9 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// ```
     /// let bump = bumpalo::Bump::new();
-    /// let _x = bump.alloc_slice_fill_default::<u32>(5);
+    /// let _x = bump
+    ///     .emplace_slice_with_capacity::<u32>(5)
+    ///     .write_iter(std::iter::repeat(0).take(5));
     /// let bytes = bump.allocated_bytes();
     /// assert!(bytes >= core::mem::size_of::<u32>() * 5);
     /// ```
@@ -2114,607 +2064,6 @@ unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
         }
 
         Ok(new_ptr)
-    }
-}
-
-// Allocation convenience methods implemented in terms of the emplacement API.
-impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
-    /// Allocate an object in this `Bump` and return an exclusive reference to
-    /// it.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for `T` fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc("hello");
-    /// assert_eq!(*x, "hello");
-    /// ```
-    #[inline(always)]
-    pub fn alloc<T>(&self, val: T) -> &mut T {
-        self.emplace().write(val)
-    }
-
-    /// Try to allocate an object in this `Bump` and return an exclusive
-    /// reference to it.
-    ///
-    /// ## Errors
-    ///
-    /// Errors if reserving space for `T` fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.try_alloc("hello");
-    /// assert_eq!(x, Ok(&mut "hello"));
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc<T>(&self, val: T) -> Result<&mut T, AllocError> {
-        Ok(self.try_emplace()?.write(val))
-    }
-
-    /// Pre-allocate space for an object in this `Bump`, initializes it using
-    /// the closure, then returns an exclusive reference to it.
-    ///
-    /// This is equivalent to `bump.emplace().write(f())`. See [Allocation
-    /// Helper Methods](#allocation-helper-methods) for more details.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for `T` fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_with(|| "hello");
-    /// assert_eq!(*x, "hello");
-    /// ```
-    #[inline(always)]
-    pub fn alloc_with<F, T>(&self, f: F) -> &mut T
-    where
-        F: FnOnce() -> T,
-    {
-        self.emplace().write(f())
-    }
-
-    /// Tries to pre-allocate space for an object in this `Bump`, initializes
-    /// it using the closure, then returns an exclusive reference to it.
-    ///
-    /// This is equivalent to `bump.try_emplace()?.write(f())`. See [Allocation
-    /// Helper Methods](#allocation-helper-methods) for more details.
-    ///
-    /// ## Errors
-    ///
-    /// Errors if reserving space for `T` fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.try_alloc_with(|| "hello");
-    /// assert_eq!(x, Ok(&mut "hello"));
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_with<F, T>(&self, f: F) -> Result<&mut T, AllocError>
-    where
-        F: FnOnce() -> T,
-    {
-        Ok(self.try_emplace()?.write(f()))
-    }
-
-    /// Pre-allocates space for a [`Result`] in this `Bump`, initializes it using
-    /// the closure, then returns an exclusive reference to its `T` if [`Ok`].
-    ///
-    /// This is roughly equivalent to `bump.emplace().write(f()?)`. See
-    /// [Allocation Helper Methods](#allocation-helper-methods) for more
-    /// details.
-    ///
-    /// [`Result`]: https://doc.rust-lang.org/std/result/enum.Result.html
-    /// [`Ok`]: https://doc.rust-lang.org/std/result/enum.Result.html#variant.Ok
-    ///
-    /// ## Errors
-    ///
-    /// If the allocation succeeds but `f` fails, that error is forwarded by value.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for `Result<T, E>` fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_try_with(|| Ok("hello"))?;
-    /// assert_eq!(*x, "hello");
-    /// # Result::<_, ()>::Ok(())
-    /// ```
-    #[inline(always)]
-    pub fn alloc_try_with<F, T, E>(&self, f: F) -> Result<&mut T, E>
-    where
-        F: FnOnce() -> Result<T, E>,
-    {
-        match self.try_alloc_try_with(f) {
-            Ok(x) => Ok(x),
-            Err(AllocOrInitError::Init(e)) => Err(e),
-            Err(AllocOrInitError::Alloc(_)) => oom(),
-        }
-    }
-
-    /// Tries to pre-allocates space for a [`Result`] in this `Bump`,
-    /// initializes it using the closure, then returns an exclusive reference
-    /// to its `T` if all [`Ok`].
-    ///
-    /// This is roughly equivalent to `bump.try_emplace()?.write(f()?)`. See
-    /// [Allocation Helper Methods](#allocation-helper-methods) for more
-    /// details.
-    ///
-    /// [`Result`]: https://doc.rust-lang.org/std/result/enum.Result.html
-    /// [`Ok`]: https://doc.rust-lang.org/std/result/enum.Result.html#variant.Ok
-    ///
-    /// ## Errors
-    ///
-    /// Errors with the [`AllocOrInitError::Alloc`](`AllocOrInitError::Alloc`)
-    /// error variant when reserving space for `Result<T, E>` fails.
-    ///
-    /// If the allocation succeeds but `f` fails, that error is forwarded by
-    /// value inside the [`AllocOrInitError::Init`](`AllocOrInitError::Init`)
-    /// error variant.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.try_alloc_try_with(|| Ok("hello"))?;
-    /// assert_eq!(*x, "hello");
-    /// # Result::<_, bumpalo::AllocOrInitError<()>>::Ok(())
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_try_with<F, T, E>(&self, f: F) -> Result<&mut T, AllocOrInitError<E>>
-    where
-        F: FnOnce() -> Result<T, E>,
-    {
-        let checkpoint = self.raw_checkpoint();
-        let ptr = self.try_alloc_with(f)?;
-        let ptr = NonNull::from(ptr).cast::<u8>();
-        let guard = unsafe { RewindGuard::new(self, ptr, checkpoint) };
-        match unsafe { guard.ptr.cast::<Result<T, E>>().as_mut() } {
-            Ok(t) => {
-                guard.finish();
-                Ok(unsafe { NonNull::from(t).as_mut() })
-            }
-            Err(e) => unsafe {
-                // Read the error out and then let the guard rewind.
-                Err(AllocOrInitError::Init(NonNull::from(e).as_ptr().read()))
-            },
-        }
-    }
-
-    /// `Copy` a slice into this `Bump` and return an exclusive reference to
-    /// the copy.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_slice_copy(&[1, 2, 3]);
-    /// assert_eq!(x, &[1, 2, 3]);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_copy<T>(&self, src: &[T]) -> &mut [T]
-    where
-        T: Copy,
-    {
-        self.emplace_slice_with_capacity(src.len()).copy_slice(src)
-    }
-
-    /// Like `alloc_slice_copy`, but does not panic in case of allocation failure.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.try_alloc_slice_copy(&[1, 2, 3]);
-    /// assert_eq!(x, Ok(&mut[1, 2, 3] as &mut [_]));
-    ///
-    ///
-    /// let bump = bumpalo::Bump::new();
-    /// bump.set_allocation_limit(Some(4));
-    /// let x = bump.try_alloc_slice_copy(&[1, 2, 3, 4, 5, 6]);
-    /// assert_eq!(x, Err(std::alloc::AllocError)); // too big
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_slice_copy<T>(&self, src: &[T]) -> Result<&mut [T], AllocError>
-    where
-        T: Copy,
-    {
-        self.try_emplace_slice_with_capacity(src.len())?
-            .try_copy_slice(src)
-    }
-
-    /// `Clone` a slice into this `Bump` and return an exclusive reference to
-    /// the clone. Prefer [`alloc_slice_copy`](#method.alloc_slice_copy) if `T` is `Copy`.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// #[derive(Clone, Debug, Eq, PartialEq)]
-    /// struct Sheep {
-    ///     name: String,
-    /// }
-    ///
-    /// let originals = [
-    ///     Sheep { name: "Alice".into() },
-    ///     Sheep { name: "Bob".into() },
-    ///     Sheep { name: "Cathy".into() },
-    /// ];
-    ///
-    /// let bump = bumpalo::Bump::new();
-    /// let clones = bump.alloc_slice_clone(&originals);
-    /// assert_eq!(originals, clones);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_clone<T>(&self, src: &[T]) -> &mut [T]
-    where
-        T: Clone,
-    {
-        self.emplace_slice_with_capacity(src.len()).clone_slice(src)
-    }
-
-    /// Like `alloc_slice_clone` but does not panic on failure.
-    #[inline(always)]
-    pub fn try_alloc_slice_clone<T>(&self, src: &[T]) -> Result<&mut [T], AllocError>
-    where
-        T: Clone,
-    {
-        self.try_emplace_slice_with_capacity(src.len())?
-            .try_clone_slice(src)
-    }
-
-    /// `Copy` a string slice into this `Bump` and return an exclusive reference to it.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the string fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let hello = bump.alloc_str("hello world");
-    /// assert_eq!("hello world", hello);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_str(&self, src: &str) -> &mut str {
-        self.emplace_str_with_capacity(src.len()).write_str(src)
-    }
-
-    /// Same as `alloc_str` but does not panic on failure.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let hello = bump.try_alloc_str("hello world").unwrap();
-    /// assert_eq!("hello world", hello);
-    ///
-    ///
-    /// let bump = bumpalo::Bump::new();
-    /// bump.set_allocation_limit(Some(5));
-    /// let hello = bump.try_alloc_str("hello world");
-    /// assert_eq!(Err(std::alloc::AllocError), hello);
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_str(&self, src: &str) -> Result<&mut str, AllocError> {
-        self.try_emplace_str_with_capacity(src.len())?
-            .try_write_str(src)
-    }
-
-    /// Allocates a new slice of size `len` into this `Bump` and returns an
-    /// exclusive reference to the copy.
-    ///
-    /// The elements of the slice are initialized using the supplied closure.
-    /// The closure argument is the position in the slice.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_slice_fill_with(5, |i| 5 * (i + 1));
-    /// assert_eq!(x, &[5, 10, 15, 20, 25]);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_fill_with<T, F>(&self, len: usize, mut f: F) -> &mut [T]
-    where
-        F: FnMut(usize) -> T,
-    {
-        let mut place = self.emplace_slice_with_capacity(len);
-        for i in 0..len {
-            place.push(f(i));
-        }
-        place.into_mut_slice()
-    }
-
-    /// Allocates a new slice of size `len` into this `Bump` and returns an
-    /// exclusive reference to the copy, failing if the closure return an Err.
-    ///
-    /// The elements of the slice are initialized using the supplied closure.
-    /// The closure argument is the position in the slice.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: Result<&mut [usize], ()> = bump.alloc_slice_try_fill_with(5, |i| Ok(5 * i));
-    /// assert_eq!(x, Ok(bump.alloc_slice_copy(&[0, 5, 10, 15, 20])));
-    /// ```
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: Result<&mut [usize], ()> = bump.alloc_slice_try_fill_with(
-    ///    5,
-    ///    |n| if n == 2 { Err(()) } else { Ok(n) }
-    /// );
-    /// assert_eq!(x, Err(()));
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_try_fill_with<T, F, E>(&self, len: usize, mut f: F) -> Result<&mut [T], E>
-    where
-        F: FnMut(usize) -> Result<T, E>,
-    {
-        let mut place = self.emplace_slice_with_capacity(len);
-        for i in 0..len {
-            match f(i) {
-                Ok(val) => place.push(val),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(place.into_mut_slice())
-    }
-
-    /// Allocates a new slice of size `len` into this `Bump` and returns an
-    /// exclusive reference to the copy.
-    ///
-    /// The elements of the slice are initialized using the supplied closure.
-    /// The closure argument is the position in the slice.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.try_alloc_slice_fill_with(5, |i| 5 * (i + 1));
-    /// assert_eq!(x, Ok(&mut[5usize, 10, 15, 20, 25] as &mut [_]));
-    ///
-    ///
-    /// let bump = bumpalo::Bump::new();
-    /// bump.set_allocation_limit(Some(4));
-    /// let x = bump.try_alloc_slice_fill_with(10, |i| 5 * (i + 1));
-    /// assert_eq!(x, Err(std::alloc::AllocError));
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_slice_fill_with<T, F>(
-        &self,
-        len: usize,
-        mut f: F,
-    ) -> Result<&mut [T], AllocError>
-    where
-        F: FnMut(usize) -> T,
-    {
-        let mut place = self.try_emplace_slice_with_capacity(len)?;
-        for i in 0..len {
-            place.push(f(i));
-        }
-        Ok(place.into_mut_slice())
-    }
-
-    /// Allocates a new slice of size `len` into this `Bump` and returns an
-    /// exclusive reference to the copy.
-    ///
-    /// All elements of the slice are initialized to `value`.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_slice_fill_copy(5, 42);
-    /// assert_eq!(x, &[42, 42, 42, 42, 42]);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_fill_copy<T: Copy>(&self, len: usize, value: T) -> &mut [T] {
-        self.alloc_slice_fill_with(len, |_| value)
-    }
-
-    /// Same as `alloc_slice_fill_copy` but does not panic on failure.
-    #[inline(always)]
-    pub fn try_alloc_slice_fill_copy<T: Copy>(
-        &self,
-        len: usize,
-        value: T,
-    ) -> Result<&mut [T], AllocError> {
-        self.try_alloc_slice_fill_with(len, |_| value)
-    }
-
-    /// Allocates a new slice of size `len` slice into this `Bump` and return an
-    /// exclusive reference to the copy.
-    ///
-    /// All elements of the slice are initialized to `value.clone()`.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let s: String = "Hello Bump!".to_string();
-    /// let x: &[String] = bump.alloc_slice_fill_clone(2, &s);
-    /// assert_eq!(x.len(), 2);
-    /// assert_eq!(&x[0], &s);
-    /// assert_eq!(&x[1], &s);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_fill_clone<T: Clone>(&self, len: usize, value: &T) -> &mut [T] {
-        self.alloc_slice_fill_with(len, |_| value.clone())
-    }
-
-    /// Like `alloc_slice_fill_clone` but does not panic on failure.
-    #[inline(always)]
-    pub fn try_alloc_slice_fill_clone<T: Clone>(
-        &self,
-        len: usize,
-        value: &T,
-    ) -> Result<&mut [T], AllocError> {
-        self.try_alloc_slice_fill_with(len, |_| value.clone())
-    }
-
-    /// Allocates a new slice of size `len` slice into this `Bump` and return an
-    /// exclusive reference to the copy.
-    ///
-    /// The elements are initialized using the supplied iterator.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails, or if the supplied
-    /// iterator returns fewer elements than it promised.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: &[i32] = bump.alloc_slice_fill_iter([2, 3, 5].iter().cloned().map(|i| i * i));
-    /// assert_eq!(x, [4, 9, 25]);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_fill_iter<T, I>(&self, iter: I) -> &mut [T]
-    where
-        I: IntoIterator<Item = T>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let mut iter = iter.into_iter();
-        self.alloc_slice_fill_with(iter.len(), |_| {
-            iter.next().expect("Iterator supplied too few elements")
-        })
-    }
-
-    /// Allocates a new slice of size `len` slice into this `Bump` and return an
-    /// exclusive reference to the copy, failing if the iterator returns an Err.
-    ///
-    /// The elements are initialized using the supplied iterator.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails, or if the supplied
-    /// iterator returns fewer elements than it promised.
-    ///
-    /// ## Examples
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: Result<&mut [i32], ()> = bump.alloc_slice_try_fill_iter(
-    ///    [2, 3, 5].iter().cloned().map(|i| Ok(i * i))
-    /// );
-    /// assert_eq!(x, Ok(bump.alloc_slice_copy(&[4, 9, 25])));
-    /// ```
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: Result<&mut [i32], ()> = bump.alloc_slice_try_fill_iter(
-    ///    [Ok(2), Err(()), Ok(5)].iter().cloned()
-    /// );
-    /// assert_eq!(x, Err(()));
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_try_fill_iter<T, I, E>(&self, iter: I) -> Result<&mut [T], E>
-    where
-        I: IntoIterator<Item = Result<T, E>>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let mut iter = iter.into_iter();
-        self.alloc_slice_try_fill_with(iter.len(), |_| {
-            iter.next().expect("Iterator supplied too few elements")
-        })
-    }
-
-    /// Allocates a new slice of size `iter.len()` slice into this `Bump` and return an
-    /// exclusive reference to the copy. Does not panic on failure.
-    ///
-    /// The elements are initialized using the supplied iterator.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x: &[i32] = bump.try_alloc_slice_fill_iter([2, 3, 5]
-    ///     .iter().cloned().map(|i| i * i)).unwrap();
-    /// assert_eq!(x, [4, 9, 25]);
-    /// ```
-    #[inline(always)]
-    pub fn try_alloc_slice_fill_iter<T, I>(&self, iter: I) -> Result<&mut [T], AllocError>
-    where
-        I: IntoIterator<Item = T>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let mut iter = iter.into_iter();
-        self.try_alloc_slice_fill_with(iter.len(), |_| {
-            iter.next().expect("Iterator supplied too few elements")
-        })
-    }
-
-    /// Allocates a new slice of size `len` slice into this `Bump` and return an
-    /// exclusive reference to the copy.
-    ///
-    /// All elements of the slice are initialized to [`T::default()`].
-    ///
-    /// [`T::default()`]: https://doc.rust-lang.org/std/default/trait.Default.html#tymethod.default
-    ///
-    /// ## Panics
-    ///
-    /// Panics if reserving space for the slice fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let x = bump.alloc_slice_fill_default::<u32>(5);
-    /// assert_eq!(x, &[0, 0, 0, 0, 0]);
-    /// ```
-    #[inline(always)]
-    pub fn alloc_slice_fill_default<T: Default>(&self, len: usize) -> &mut [T] {
-        self.alloc_slice_fill_with(len, |_| T::default())
-    }
-
-    /// Like `alloc_slice_fill_default` but does not panic on failure.
-    #[inline(always)]
-    pub fn try_alloc_slice_fill_default<T: Default>(
-        &self,
-        len: usize,
-    ) -> Result<&mut [T], AllocError> {
-        self.try_alloc_slice_fill_with(len, |_| T::default())
     }
 }
 
