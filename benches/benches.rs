@@ -1,5 +1,5 @@
-use criterion::*;
 use bumpalo::AllocOrInitError;
+use criterion::*;
 use std::fmt::Write as _;
 
 #[derive(Default)]
