@@ -1286,3 +1286,9 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
         unsafe { str::from_utf8_unchecked_mut(slice) }
     }
 }
+
+impl<const MIN_ALIGN: usize> fmt::Write for EmplaceStr<'_, MIN_ALIGN> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.try_push_str(s).map_err(|_| fmt::Error)
+    }
+}

@@ -104,23 +104,22 @@ fn try_alloc_try_with_err<T, E: Default>(n: usize) {
 
 fn format_realloc(bump: &bumpalo::Bump, n: usize) {
     let n = criterion::black_box(n);
-    let mut s = std::string::String::<&bumpalo::Bump>::new_in(bump);
+    let mut s = bump.emplace_str();
     write!(s, "Hello {:.*}", n, "World! ").unwrap();
-    criterion::black_box(s);
+    criterion::black_box(s.into_str());
 }
 
 fn string_from_str_in(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
-    let mut s = std::string::String::<&bumpalo::Bump>::with_capacity_in(str.len(), bump);
-    s.push_str(str);
+    let s = bump.emplace_str_with_capacity(str.len()).write_str(str);
     criterion::black_box(s);
 }
 
 fn string_push_str(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
-    let mut s = std::string::String::<&bumpalo::Bump>::with_capacity_in(str.len(), bump);
+    let mut s = bump.emplace_str_with_capacity(str.len());
     s.push_str(str);
-    criterion::black_box(s);
+    criterion::black_box(s.into_str());
 }
 
 fn extend_u8(bump: &bumpalo::Bump, slice: &[u8]) {
