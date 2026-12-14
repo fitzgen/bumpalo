@@ -29,7 +29,6 @@ harness = false
 name = "allocator_api"
 path = "benches/allocator_api.rs"
 harness = false
-required-features = ["bench_allocator_api"]
 
 [[test]]
 name = "try_alloc"
@@ -42,7 +41,6 @@ harness = false
 mutatis = { version = "0.5.3", features = ["check", "derive"] }
 criterion = "0.3.6"
 rand = "0.8.5"
-blink-alloc = { version = "=0.4.0" }
 
 # Make sure that criterion pulls in a rayon that supports our MSRV.
 rayon = { version = "=1.10.0" }
@@ -51,9 +49,6 @@ rayon-core = { version = "=1.12.1" }
 [features]
 default = []
 std = []
-
-# Feature for bumpalo's internal development only. Do not use!
-bench_allocator_api = ["blink-alloc/nightly"]
 
 # [profile.bench]
 # debug = true
