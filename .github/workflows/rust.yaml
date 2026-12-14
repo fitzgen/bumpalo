@@ -26,15 +26,16 @@ jobs:
     strategy:
       matrix:
         rust_channel: ["stable", "beta", "nightly", "1.100.1"]
-        feature_set: ["--features boxed"]
+        feature_set: [""]
         include:
-          - rust_channel: "nightly"
+          - rust_channel: "stable"
             feature_set: "--all-features"
           - rust_channel: "stable"
+            feature_set: "--features serde"
+          - rust_channel: "stable"
+            feature_set: "--features std"
+          - rust_channel: "stable"
             feature_set: "--no-default-features"
-        exclude:
-          - rust_channel: "nightly"
-            feature_set: "--features boxed"
 
     runs-on: ubuntu-latest
     steps:
@@ -88,7 +89,7 @@ jobs:
     - name: Test under valgrind (no features)
       run: cargo test --verbose
     - name: Test under valgrind (features)
-      run: cargo test --verbose --features boxed
+      run: cargo test --verbose --features serde
 
   benches:
     runs-on: ubuntu-latest

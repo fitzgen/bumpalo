@@ -226,6 +226,8 @@ fn test_chunk_capacity() {
 
 #[test]
 fn miri_stacked_borrows_issue_247() {
+    use bumpalo::core_alloc::boxed::Box;
+
     let bump = Bump::new();
 
     let (p, _) = Box::into_raw_with_allocator(Box::new_in(1u8, &bump));

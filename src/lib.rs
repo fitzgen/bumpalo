@@ -6,9 +6,6 @@
 #[doc(hidden)]
 pub extern crate alloc as core_alloc;
 
-#[cfg(feature = "boxed")]
-pub mod boxed;
-
 mod alloc;
 mod emplace;
 
@@ -128,10 +125,8 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 ///
 /// Potential solutions are:
 ///
-/// * Using [`bumpalo::boxed::Box::new_in`] instead of [`Bump::alloc`], that
-///   will drop wrapped values similarly to [`std::boxed::Box`]. Note that this
-///   requires enabling the `"boxed"` Cargo feature for this crate. **This is
-///   often the easiest solution.**
+/// * Using [`alloc::boxed::Box::new_in`] instead of [`Bump::alloc`], which will
+///   drop wrapped values and use `Bump` as their allocator.
 ///
 /// * Calling [`drop_in_place`][drop_in_place] or using
 ///   [`std::mem::ManuallyDrop`][manuallydrop] to manually drop these types.
@@ -150,8 +145,7 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// [drop_in_place]: https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html
 /// [manuallydrop]: https://doc.rust-lang.org/std/mem/struct.ManuallyDrop.html
 /// [`std::vec::Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-/// [`bumpalo::boxed::Box::new_in`]: boxed/struct.Box.html#method.new_in
-/// [`std::boxed::Box`]: https://doc.rust-lang.org/std/boxed/struct.Box.html
+/// [`alloc::boxed::Box::new_in`]: https://doc.rust-lang.org/alloc/boxed/struct.Box.html#method.new_in
 ///
 /// ## Example
 ///
@@ -1689,7 +1683,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Finally, you must also ensure that any values allocated into the bump
     /// arena have not had their `Drop` implementations called on them,
-    /// e.g. after dropping a [`bumpalo::boxed::Box<T>`][crate::boxed::Box].
+    /// e.g. after dropping an [`alloc::boxed::Box<T>`](https://doc.rust-lang.org/alloc/boxed/struct.Box.html).
     ///
     /// ## Example
     ///

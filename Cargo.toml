@@ -54,7 +54,6 @@ rayon-core = { version = "=1.12.1" }
 
 [features]
 default = []
-boxed = []
 std = []
 serde = ["dep:serde"]
 

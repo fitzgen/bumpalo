@@ -1,7 +1,5 @@
-#![cfg(feature = "boxed")]
-
 use crate::check::check;
-use bumpalo::boxed::Box;
+use bumpalo::core_alloc::boxed::Box;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
@@ -40,10 +38,11 @@ impl Drop for DropSpy {
 fn into_raw_aliasing() {
     let bump = Bump::new();
     let boxed = Box::new_in(1, &bump);
-    let raw = Box::into_raw(boxed);
+    let (raw, allocator) = Box::into_raw_with_allocator(boxed);
 
     let mut_ref = unsafe { &mut *raw };
     dbg!(mut_ref);
+    drop(unsafe { Box::from_raw_in(raw, allocator) });
 }
 
 #[test]
@@ -65,26 +64,57 @@ fn _box_is_covariant<'sup, 'sub: 'sup>(
 }
 
 #[test]
-fn box_is_send_sync() {
+fn box_is_send() {
     fn assert_send(_: impl Send) {}
-    fn assert_sync(_: impl Sync) {}
 
-    let bump = Bump::new();
-    assert_send(Box::new_in(42, &bump));
-    assert_sync(Box::new_in(42, &bump));
-
-    let boxed_str: Box<'static, str> = Default::default();
-    assert_send(boxed_str);
-    let boxed_str: Box<'static, str> = Default::default();
-    assert_sync(boxed_str);
+    let boxed_bump: Box<Bump> = Box::new(Bump::new());
+    assert_send(boxed_bump);
 }
+
+/// `Bump` is not `Sync` and therefore, an owning [`alloc::boxed::Box<_, Bump>`]
+/// is not `Sync`:
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_sync<T: Sync>() {}
+///
+/// fn main() {
+///     assert_sync::<Box<u8, Bump>>();
+/// }
+/// ```
+///
+/// And a boxed reference [`alloc::boxed::Box<_, &Bump>`] is neither `Sync` nor
+/// `Send`:
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_send<T: Send>() {}
+///
+/// fn main() {
+///     assert_send::<Box<u8, &Bump>>();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_sync<T: Sync>() {}
+///
+/// fn main() {
+///     assert_sync::<Box<u8, &Bump>>();
+/// }
+/// ```
+#[allow(dead_code)]
+struct _BoxSendSyncCompileFailTests;
 
 #[test]
 fn boxed_vec_operation_sequences_drop_exactly_once() -> CheckResult<BoxProgram> {
     check().run(|program: &BoxProgram| -> Result<(), String> {
         let bump = Bump::new();
         let drops = Rc::new(RefCell::new(std::vec::Vec::new()));
-        let mut actual = std::vec::Vec::<Box<'_, DropSpy>, &Bump>::new_in(&bump);
+        let mut actual = std::vec::Vec::<Box<DropSpy, &Bump>, &Bump>::new_in(&bump);
         let mut expected = std::vec::Vec::<(usize, u8)>::new();
         let mut next_serial = 0usize;
 
