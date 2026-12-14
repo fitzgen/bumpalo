@@ -32,8 +32,6 @@ jobs:
           - rust_channel: "stable"
             feature_set: "--all-features"
           - rust_channel: "stable"
-            feature_set: "--features serde"
-          - rust_channel: "stable"
             feature_set: "--features std"
           - rust_channel: "stable"
             feature_set: "--no-default-features"
@@ -90,9 +88,6 @@ jobs:
 
     - name: Test under valgrind (no features)
       run: cargo test --verbose
-    - name: Test under valgrind (features)
-      run: cargo test --verbose --features serde
-
   benches:
     runs-on: ubuntu-latest
 

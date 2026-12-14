@@ -70,25 +70,6 @@ assert!(scooter.scritches_required);
 scooter.age += 1;
 ```
 
-#### Serde
-
-Adding the `serde` feature flag will enable transparent serialization of values
-allocated in bump-backed collections where supported.
-
-```toml
-[dependencies]
-bumpalo = { version = "3.18", features = ["serde"] }
-```
-
-```rust,ignore
-use bumpalo::Bump;
-
-// Serialize with serde_json
-let bump = Bump::new();
-let value = bump.emplace().write(42);
-assert_eq!(serde_json::to_string(value).unwrap(), "42");
-```
-
 ### `#![no_std]` Support
 
 Bumpalo is a `no_std` crate by default. It depends only on the `alloc` and `core` crates.
