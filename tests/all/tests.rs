@@ -225,7 +225,6 @@ fn test_chunk_capacity() {
 }
 
 #[test]
-#[cfg(feature = "allocator_api")]
 fn miri_stacked_borrows_issue_247() {
     let bump = Bump::new();
 
@@ -255,7 +254,6 @@ fn test_debug_assert_ptr_align_pr_313() {
 }
 
 #[test]
-#[cfg(feature = "allocator_api")]
 fn checkpoint_after_shrink_realloc() {
     use std::alloc::Allocator;
 
@@ -314,7 +312,6 @@ fn emplace_drop_after_intervening_alloc() {
 }
 
 #[test]
-#[cfg(feature = "allocator_api")]
 fn emplace_drop_after_intervening_realloc() {
     use std::alloc::Allocator;
 

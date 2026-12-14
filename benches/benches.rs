@@ -1,4 +1,5 @@
 use criterion::*;
+use std::fmt::Write as _;
 
 #[derive(Default)]
 struct Small(u8);
@@ -82,49 +83,45 @@ fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     }
 }
 
-#[cfg(feature = "collections")]
 fn format_realloc(bump: &bumpalo::Bump, n: usize) {
     let n = criterion::black_box(n);
-    let s = bumpalo::format!(in bump, "Hello {:.*}", n, "World! ");
+    let mut s = std::string::String::<&bumpalo::Bump>::new_in(bump);
+    write!(s, "Hello {:.*}", n, "World! ").unwrap();
     criterion::black_box(s);
 }
 
-#[cfg(feature = "collections")]
 fn string_from_str_in(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
-    let s = bumpalo::collections::string::String::from_str_in(str, bump);
-    criterion::black_box(s);
-}
-
-#[cfg(feature = "collections")]
-fn string_push_str(bump: &bumpalo::Bump, str: &str) {
-    let str = criterion::black_box(str);
-    let mut s = bumpalo::collections::string::String::with_capacity_in(str.len(), bump);
+    let mut s = std::string::String::<&bumpalo::Bump>::with_capacity_in(str.len(), bump);
     s.push_str(str);
     criterion::black_box(s);
 }
 
-#[cfg(feature = "collections")]
+fn string_push_str(bump: &bumpalo::Bump, str: &str) {
+    let str = criterion::black_box(str);
+    let mut s = std::string::String::<&bumpalo::Bump>::with_capacity_in(str.len(), bump);
+    s.push_str(str);
+    criterion::black_box(s);
+}
+
 fn extend_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
     vec.extend(slice.iter().copied());
     criterion::black_box(vec);
 }
 
-#[cfg(feature = "collections")]
 fn extend_from_slice_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
     vec.extend_from_slice(slice);
     criterion::black_box(vec);
 }
 
-#[cfg(feature = "collections")]
 fn extend_from_slice_copy_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
-    vec.extend_from_slice_copy(slice);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
+    vec.extend_from_slice(slice);
     criterion::black_box(vec);
 }
 
@@ -223,10 +220,12 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
             group.bench_function("loop over extend_from_slice_copy", |b| {
                 b.iter(|| {
                     bump.reset();
-                    let mut vec =
-                        bumpalo::collections::Vec::<u8>::with_capacity_in(size_to_allocate, &bump);
+                    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(
+                        size_to_allocate,
+                        &bump,
+                    );
                     for slice in black_box(&slices) {
-                        vec.extend_from_slice_copy(slice);
+                        vec.extend_from_slice(slice);
                     }
                     black_box(vec.as_slice());
                 });
@@ -238,9 +237,13 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
             group.bench_function("extend_from_slices_copy", |b| {
                 b.iter(|| {
                     bump.reset();
-                    let mut vec =
-                        bumpalo::collections::Vec::<u8>::with_capacity_in(size_to_allocate, &bump);
-                    vec.extend_from_slices_copy(black_box(slices.as_slice()));
+                    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(
+                        size_to_allocate,
+                        &bump,
+                    );
+                    for slice in black_box(slices.as_slice()) {
+                        vec.extend_from_slice(slice);
+                    }
                     black_box(vec.as_slice());
                 });
             });

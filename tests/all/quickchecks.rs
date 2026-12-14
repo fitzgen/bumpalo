@@ -2,11 +2,9 @@ use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
-#[cfg(feature = "allocator_api")]
 use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::mem;
-#[cfg(feature = "allocator_api")]
 use std::ptr::NonNull;
 
 const MAX_ALLOCATOR_OPS: usize = 64;
@@ -131,7 +129,6 @@ fn assert_layout_allocations_match(bump: &mut Bump, live_allocs: &[(usize, usize
 }
 
 #[derive(Clone, Copy, Debug, Mutate)]
-#[cfg(feature = "allocator_api")]
 enum RawCheckpointOp {
     TakeCheckpoint,
     ResetToCheckpoint,
@@ -141,7 +138,6 @@ enum RawCheckpointOp {
     Dealloc,
 }
 
-#[cfg(feature = "allocator_api")]
 impl RawCheckpointOp {
     const MAX_SIZE: usize = 100;
 }
@@ -448,19 +444,18 @@ fn layout_allocation_sequences_preserve_alignment_and_containment(
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn extending_from_slice() -> CheckResult<(Vec<usize>, Vec<usize>)> {
     check().run(|input: &(Vec<usize>, Vec<usize>)| -> Result<(), String> {
         let (data1, data2) = input;
         let bump = Bump::new();
 
         // Create a bumpalo Vec with the contents of `data1`
-        let mut vec = bumpalo::collections::Vec::new_in(&bump);
-        vec.extend_from_slice_copy(data1);
+        let mut vec = std::vec::Vec::new_in(&bump);
+        vec.extend_from_slice(data1);
         assert_eq!(vec.as_slice(), data1);
 
         // Extend the Vec using the contents of `data2`
-        vec.extend_from_slice_copy(data2);
+        vec.extend_from_slice(data2);
         // Confirm that the Vec now has the expected number of items
         assert_eq!(vec.len(), data1.len() + data2.len());
         // Confirm that the beginning of the Vec matches `data1`'s elements
@@ -472,7 +467,6 @@ fn extending_from_slice() -> CheckResult<(Vec<usize>, Vec<usize>)> {
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
     check().run(|data: &Vec<Vec<usize>>| -> Result<(), String> {
         let bump = Bump::new();
@@ -489,12 +483,14 @@ fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
         };
 
         // Create a bumpalo `Vec` and populate it with the contents of the first slice.
-        let mut vec = bumpalo::collections::Vec::new_in(&bump);
-        vec.extend_from_slice_copy(first_slice);
+        let mut vec = std::vec::Vec::new_in(&bump);
+        vec.extend_from_slice(first_slice);
         assert_eq!(vec.as_slice(), first_slice);
 
         // Append all of the other slices onto the end of the Vec
-        vec.extend_from_slices_copy(remaining_slices);
+        for slice in remaining_slices {
+            vec.extend_from_slice(slice);
+        }
 
         let total_length: usize = slices.iter().map(|s| s.len()).sum();
         assert_eq!(vec.len(), total_length);
@@ -506,7 +502,6 @@ fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>> {
     check().run(|data: &Vec<Vec<usize>>| -> Result<(), String> {
         let bump = Bump::new();
@@ -523,22 +518,24 @@ fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>
         };
 
         // Create a bumpalo `Vec` and populate it with the contents of the first slice.
-        let mut vec1 = bumpalo::collections::Vec::new_in(&bump);
-        vec1.extend_from_slice_copy(first_slice);
+        let mut vec1 = std::vec::Vec::new_in(&bump);
+        vec1.extend_from_slice(first_slice);
         assert_eq!(vec1.as_slice(), first_slice);
 
         // Append each remaining slice individually
         for slice in remaining_slices {
-            vec1.extend_from_slice_copy(slice);
+            vec1.extend_from_slice(slice);
         }
 
         // Create a second Vec populated with the contents of the first slice.
-        let mut vec2 = bumpalo::collections::Vec::new_in(&bump);
-        vec2.extend_from_slice_copy(first_slice);
+        let mut vec2 = std::vec::Vec::new_in(&bump);
+        vec2.extend_from_slice(first_slice);
         assert_eq!(vec2.as_slice(), first_slice);
 
         // Append the remaining slices en masse
-        vec2.extend_from_slices_copy(remaining_slices);
+        for slice in remaining_slices {
+            vec2.extend_from_slice(slice);
+        }
 
         // Confirm that the two approaches to extending a Vec resulted in the same data
         assert_eq!(vec1, vec2);
@@ -547,7 +544,6 @@ fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>
 }
 
 #[test]
-#[cfg(feature = "allocator_api")]
 fn stress_raw_checkpoints() -> CheckResult<Vec<RawCheckpointOp>> {
     check().run(|ops: &Vec<RawCheckpointOp>| -> Result<(), String> {
         use bumpalo::RawCheckpoint;

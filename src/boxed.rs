@@ -317,18 +317,15 @@ impl<'a, T: ?Sized> Box<'a, T> {
     /// assert_eq!(*reference, 42);
     /// ```
     ///
-    ///```
-    /// # #[cfg(feature = "collections")]
-    /// # {
-    /// use bumpalo::{Bump, boxed::Box, vec};
+    /// ```
+    /// use bumpalo::{Bump, boxed::Box};
     ///
     /// let b = Bump::new();
     ///
-    /// let x = vec![in &b; 1, 2, 3].into_boxed_slice();
+    /// let x = Box::from_iter_in([1, 2, 3], &b);
     /// let reference = Box::leak(x);
     /// reference[0] = 4;
     /// assert_eq!(*reference, [4, 2, 3]);
-    /// # }
     ///```
     #[inline]
     pub fn leak(b: Box<'a, T>) -> &'a mut T {
@@ -639,7 +636,6 @@ impl<'a, I: ExactSizeIterator + ?Sized> ExactSizeIterator for Box<'a, I> {
 
 impl<'a, I: FusedIterator + ?Sized> FusedIterator for Box<'a, I> {}
 
-#[cfg(feature = "collections")]
 impl<'a, A> Box<'a, [A]> {
     /// Creates a value from an iterator.
     /// This method is an adapted version of [`FromIterator::from_iter`][from_iter].
@@ -651,19 +647,18 @@ impl<'a, A> Box<'a, [A]> {
     ///
     /// Basic usage:
     /// ```
-    /// use bumpalo::{Bump, boxed::Box, vec};
+    /// use bumpalo::{Bump, boxed::Box};
     ///
     /// let b = Bump::new();
     ///
     /// let five_fives = std::iter::repeat(5).take(5);
     /// let slice = Box::from_iter_in(five_fives, &b);
-    /// assert_eq!(vec![in &b; 5, 5, 5, 5, 5], &*slice);
+    /// assert_eq!(&[5, 5, 5, 5, 5], &*slice);
     /// ```
     pub fn from_iter_in<T: IntoIterator<Item = A>>(iter: T, a: &'a Bump) -> Self {
-        use crate::collections::Vec;
-        let mut vec = Vec::new_in(a);
-        vec.extend(iter);
-        vec.into_boxed_slice()
+        let values: crate::core_alloc::vec::Vec<A> = iter.into_iter().collect();
+        let slice = a.alloc_slice_fill_iter(values.into_iter());
+        unsafe { Box::from_raw(slice) }
     }
 }
 

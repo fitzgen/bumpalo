@@ -72,42 +72,6 @@ assert!(scooter.scritches_required);
 scooter.age += 1;
 ```
 
-### Collections
-
-When the `"collections"` cargo feature is enabled, a fork of some of the `std`
-library's collections are available in the [`collections`] module. These
-collection types are modified to allocate their space inside `bumpalo::Bump`
-arenas.
-
-[`collections`]: https://docs.rs/bumpalo/latest/bumpalo/collections/index.html
-
-```rust
-#[cfg(feature = "collections")]
-{
-    use bumpalo::{Bump, collections::Vec};
-
-    // Create a new bump arena.
-    let bump = Bump::new();
-
-    // Create a vector of integers whose storage is backed by the bump arena. The
-    // vector cannot outlive its backing arena, and this property is enforced with
-    // Rust's lifetime rules.
-    let mut v = Vec::new_in(&bump);
-
-    // Push a bunch of integers onto `v`!
-    for i in 0..100 {
-        v.push(i);
-    }
-}
-```
-
-Eventually [all `std` collection types will be parameterized by an
-allocator](https://github.com/rust-lang/rust/issues/42774) and we can remove
-this `collections` module and use the `std` versions.
-
-For unstable, nightly-only support for custom allocators in `std`, see the
-`allocator_api` section below.
-
 ### `bumpalo::boxed::Box`
 
 When the `"boxed"` cargo feature is enabled, a fork of `std::boxed::Box`
@@ -159,11 +123,11 @@ and boxed values.
 
 ```toml
 [dependencies]
-bumpalo = { version = "3.18", features = ["collections", "boxed", "serde"] }
+bumpalo = { version = "3.18", features = ["boxed", "serde"] }
 ```
 
 ```rust,ignore
-use bumpalo::{Bump, boxed::Box, collections::Vec};
+use bumpalo::{Bump, boxed::Box};
 
 // Create a new bump arena.
 let bump = Bump::new();
@@ -175,7 +139,7 @@ let box = Box::new_in("hello", &bump);
 assert_eq!(serde_json::to_string(&box).unwrap(), "\"hello\"");
 
 // Create a `Vec`
-let vec = Vec::new_in( &bump);
+let vec = Vec::new_in(&bump);
 vec.push(1);
 vec.push(2);
 
@@ -187,39 +151,10 @@ assert_eq!(serde_json::to_string(&vec).unwrap(), "[1, 2]");
 
 Bumpalo is a `no_std` crate by default. It depends only on the `alloc` and `core` crates.
 
-### `std` Support
+### Using the `Allocator` API
 
-You can optionally decide to enable the `std` feature in order to enable some
-std only trait implementations for some collections:
-
-* `std::io::Write` for `Vec<'bump, u8>`
-
-### Nightly Rust `allocator_api` Support
-
-The unstable, nightly-only Rust `allocator_api` feature defines an [`Allocator`]
-trait and exposes custom allocators for `std` types. Bumpalo has a matching
-`allocator_api` cargo feature to enable implementing `Allocator` and using
-`Bump` with `std` collections. Note that, as `feature(allocator_api)` is
-unstable and only in nightly Rust, Bumpalo's matching `allocator_api` cargo
-feature should be considered unstable, and will not follow the semver
-conventions that the rest of the crate does.
-
-First, enable the `allocator_api` feature in your `Cargo.toml`:
-
-```toml
-[dependencies]
-bumpalo = { version = "3", features = ["allocator_api"] }
-```
-
-Next, enable the `allocator_api` nightly Rust feature in your `src/lib.rs` or
-`src/main.rs`:
-
-```rust,ignore
-#![feature(allocator_api)]
-```
-
-Finally, use `std` collections with `Bump`, so that their internal heap
-allocations are made within the given bump arena:
+`Bump` implements the standard library's [`Allocator`] trait, so it can be used
+with allocator-parameterized collections:
 
 ```rust,ignore
 use bumpalo::Bump;
@@ -236,17 +171,9 @@ v.push(2);
 
 [`Allocator`]: https://doc.rust-lang.org/std/alloc/trait.Allocator.html
 
-### Using the `Allocator` API on Stable Rust
-
-You can enable the `allocator-api2` Cargo feature and `bumpalo` will use [the
-`allocator-api2` crate](https://crates.io/crates/allocator-api2) to implement
-the unstable nightly`Allocator` API on stable Rust. This means that
-`bumpalo::Bump` will be usable with any collection that is generic over
-`allocator_api2::Allocator`.
-
 ### Minimum Supported Rust Version (MSRV)
 
-This crate is guaranteed to compile on stable Rust **1.71.1** and up. It might
+This crate is guaranteed to compile on stable Rust **1.100.1** and up. It might
 compile with older versions but that may change in any new patch release.
 
 We reserve the right to increment the MSRV on minor releases, however we will

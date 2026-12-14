@@ -20,7 +20,6 @@ impl Allocator {
         self.set_returning_null(!self.is_returning_null());
     }
 
-    #[allow(dead_code)] // Silence warnings for non-"collections" builds.
     fn with_successful_allocs<F, T>(&self, callback: F) -> T
     where
         F: FnOnce() -> T,
@@ -209,14 +208,13 @@ fn main() {
                 );
             },
         ),
-        #[cfg(feature = "collections")]
         test!("test Vec::try_reserve and Vec::try_reserve_exact", || {
-            use bumpalo::collections::Vec;
+            use std::vec::Vec;
 
             let bump = Bump::try_new().unwrap();
 
             GLOBAL_ALLOCATOR.with_alloc_failures(|| {
-                let mut vec = Vec::<u8>::new_in(&bump);
+                let mut vec = Vec::<u8, &Bump>::new_in(&bump);
                 let chunk_cap = bump.chunk_capacity();
 
                 // Will always succeed since this size gets pre-allocated in Bump::try_new()
@@ -229,7 +227,7 @@ fn main() {
             });
 
             GLOBAL_ALLOCATOR.with_successful_allocs(|| {
-                let mut vec = Vec::<u8>::new_in(&bump);
+                let mut vec = Vec::<u8, &Bump>::new_in(&bump);
                 let chunk_cap = bump.chunk_capacity();
 
                 // Will always succeed since this size gets pre-allocated in Bump::try_new()

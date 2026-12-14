@@ -1,5 +1,3 @@
-#![cfg(feature = "allocator_api")]
-
 use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;

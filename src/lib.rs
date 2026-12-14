@@ -2,15 +2,12 @@
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(feature = "allocator_api", feature(allocator_api))]
 
 #[doc(hidden)]
 pub extern crate alloc as core_alloc;
 
 #[cfg(feature = "boxed")]
 pub mod boxed;
-#[cfg(feature = "collections")]
-pub mod collections;
 
 mod alloc;
 mod emplace;
@@ -26,11 +23,7 @@ use core::slice;
 use core::str;
 use core_alloc::alloc::{alloc, dealloc, Layout};
 
-#[cfg(feature = "allocator_api")]
 use core_alloc::alloc::{AllocError, Allocator};
-
-#[cfg(all(feature = "allocator-api2", not(feature = "allocator_api")))]
-use allocator_api2::alloc::{AllocError, Allocator};
 
 pub use alloc::AllocErr;
 pub use emplace::{Emplace, EmplaceSlice, EmplaceStr};
@@ -143,7 +136,7 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// * Calling [`drop_in_place`][drop_in_place] or using
 ///   [`std::mem::ManuallyDrop`][manuallydrop] to manually drop these types.
 ///
-/// * Using [`bumpalo::collections::Vec`] instead of [`std::vec::Vec`].
+/// * Using [`std::vec::Vec`] with `Bump` as its allocator.
 ///
 /// * Avoiding allocating these problematic types within a `Bump`.
 ///
@@ -156,7 +149,6 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// [`std::fs::File`]: https://doc.rust-lang.org/std/fs/struct.File.html
 /// [drop_in_place]: https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html
 /// [manuallydrop]: https://doc.rust-lang.org/std/mem/struct.ManuallyDrop.html
-/// [`bumpalo::collections::Vec`]: collections/vec/struct.Vec.html
 /// [`std::vec::Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
 /// [`bumpalo::boxed::Box::new_in`]: boxed/struct.Box.html#method.new_in
 /// [`std::boxed::Box`]: https://doc.rust-lang.org/std/boxed/struct.Box.html
@@ -2095,7 +2087,6 @@ unsafe impl<'a, const MIN_ALIGN: usize> alloc::Alloc for &'a Bump<MIN_ALIGN> {
 #[cfg(doctest)]
 fn _doctest_only() {}
 
-#[cfg(any(feature = "allocator_api", feature = "allocator-api2"))]
 unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
     #[inline]
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
