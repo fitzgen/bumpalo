@@ -1,25 +1,14 @@
-#![cfg(feature = "boxed")]
-#[cfg(feature = "collections")]
 use crate::check::check;
-use bumpalo::boxed::Box;
-#[cfg(feature = "collections")]
-use bumpalo::collections::Vec as BumpVec;
+use bumpalo::core_alloc::boxed::Box;
 use bumpalo::Bump;
-#[cfg(feature = "collections")]
 use mutatis::check::CheckResult;
-#[cfg(feature = "collections")]
 use mutatis::Mutate;
-#[cfg(feature = "collections")]
 use std::cell::RefCell;
-#[cfg(feature = "collections")]
 use std::rc::Rc;
 
-#[cfg(feature = "collections")]
 const MAX_BOX_OPS: usize = 64;
-#[cfg(feature = "collections")]
 const MAX_BOX_LEN: usize = 48;
 
-#[cfg(feature = "collections")]
 #[derive(Clone, Debug, Mutate)]
 enum BoxOp {
     Push(u8),
@@ -29,11 +18,9 @@ enum BoxOp {
     Clear,
 }
 
-#[cfg(feature = "collections")]
 #[derive(Clone, Debug, Default, Mutate)]
 struct BoxProgram(std::vec::Vec<BoxOp>);
 
-#[cfg(feature = "collections")]
 #[derive(Debug)]
 struct DropSpy {
     serial: usize,
@@ -41,34 +28,23 @@ struct DropSpy {
     drops: Rc<RefCell<std::vec::Vec<usize>>>,
 }
 
-#[cfg(feature = "collections")]
 impl Drop for DropSpy {
     fn drop(&mut self) {
         self.drops.borrow_mut().push(self.serial);
     }
 }
 
-#[cfg(feature = "collections")]
-fn live_payloads(vec: &BumpVec<'_, Box<'_, DropSpy>>) -> std::vec::Vec<u8> {
-    vec.iter().map(|boxed| boxed.payload).collect()
-}
-
-#[cfg(feature = "collections")]
-fn drop_ids_since(drops: &Rc<RefCell<std::vec::Vec<usize>>>, start: usize) -> std::vec::Vec<usize> {
-    drops.borrow()[start..].to_vec()
-}
-
 #[test]
 fn into_raw_aliasing() {
     let bump = Bump::new();
     let boxed = Box::new_in(1, &bump);
-    let raw = Box::into_raw(boxed);
+    let (raw, allocator) = Box::into_raw_with_allocator(boxed);
 
     let mut_ref = unsafe { &mut *raw };
     dbg!(mut_ref);
+    drop(unsafe { Box::from_raw_in(raw, allocator) });
 }
 
-// This tests some basic functionality of the box.
 #[test]
 fn test_box_basic() {
     let bump = Bump::new();
@@ -78,7 +54,6 @@ fn test_box_basic() {
     assert_eq!("world", &*value);
 }
 
-// This function tests that `Box` is covariant.
 fn _box_is_covariant<'sup, 'sub: 'sup>(
     a: Box<&'sup u32>,
     b: Box<&'sub u32>,
@@ -89,28 +64,57 @@ fn _box_is_covariant<'sup, 'sub: 'sup>(
 }
 
 #[test]
-fn box_is_send_sync() {
+fn box_is_send() {
     fn assert_send(_: impl Send) {}
-    fn assert_sync(_: impl Sync) {}
 
-    let bump = Bump::new();
-    assert_send(Box::new_in(42, &bump));
-    assert_sync(Box::new_in(42, &bump));
-
-    // Check `?Sized` types as well.
-    let boxed_str: Box<'static, str> = Default::default();
-    assert_send(boxed_str);
-    let boxed_str: Box<'static, str> = Default::default();
-    assert_sync(boxed_str);
+    let boxed_bump: Box<Bump> = Box::new(Bump::new());
+    assert_send(boxed_bump);
 }
 
-#[cfg(feature = "collections")]
+/// `Bump` is not `Sync` and therefore, an owning [`alloc::boxed::Box<_, Bump>`]
+/// is not `Sync`:
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_sync<T: Sync>() {}
+///
+/// fn main() {
+///     assert_sync::<Box<u8, Bump>>();
+/// }
+/// ```
+///
+/// And a boxed reference [`alloc::boxed::Box<_, &Bump>`] is neither `Sync` nor
+/// `Send`:
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_send<T: Send>() {}
+///
+/// fn main() {
+///     assert_send::<Box<u8, &Bump>>();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use bumpalo::{core_alloc::boxed::Box, Bump};
+///
+/// fn assert_sync<T: Sync>() {}
+///
+/// fn main() {
+///     assert_sync::<Box<u8, &Bump>>();
+/// }
+/// ```
+#[allow(dead_code)]
+struct _BoxSendSyncCompileFailTests;
+
 #[test]
 fn boxed_vec_operation_sequences_drop_exactly_once() -> CheckResult<BoxProgram> {
     check().run(|program: &BoxProgram| -> Result<(), String> {
         let bump = Bump::new();
         let drops = Rc::new(RefCell::new(std::vec::Vec::new()));
-        let mut actual = BumpVec::new_in(&bump);
+        let mut actual = std::vec::Vec::<Box<DropSpy, &Bump>, &Bump>::new_in(&bump);
         let mut expected = std::vec::Vec::<(usize, u8)>::new();
         let mut next_serial = 0usize;
 
@@ -180,13 +184,16 @@ fn boxed_vec_operation_sequences_drop_exactly_once() -> CheckResult<BoxProgram> 
                 }
             }
 
-            let actual_drops = drop_ids_since(&drops, checkpoint);
+            let actual_drops = drops.borrow()[checkpoint..].to_vec();
             expected_drops.sort_unstable();
             let mut actual_drops = actual_drops;
             actual_drops.sort_unstable();
             assert_eq!(actual_drops, expected_drops);
             assert_eq!(
-                live_payloads(&actual),
+                actual
+                    .iter()
+                    .map(|boxed| boxed.payload)
+                    .collect::<std::vec::Vec<_>>(),
                 expected
                     .iter()
                     .map(|(_, payload)| *payload)
@@ -194,16 +201,13 @@ fn boxed_vec_operation_sequences_drop_exactly_once() -> CheckResult<BoxProgram> 
             );
         }
 
-        while !actual.is_empty() {
+        while let Some(boxed) = actual.pop() {
             let checkpoint = drops.borrow().len();
-            let actual_payload = actual.pop().map(|boxed| {
-                let payload = boxed.payload;
-                drop(boxed);
-                payload
-            });
+            let payload = boxed.payload;
             let (serial, expected_payload) = expected.pop().unwrap();
-            assert_eq!(actual_payload, Some(expected_payload));
-            assert_eq!(drop_ids_since(&drops, checkpoint), vec![serial]);
+            drop(boxed);
+            assert_eq!(payload, expected_payload);
+            assert_eq!(drops.borrow()[checkpoint..], [serial]);
         }
 
         assert!(expected.is_empty());

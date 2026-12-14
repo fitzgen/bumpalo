@@ -21,12 +21,7 @@ This directory contains two suites of benchmarks:
 2. `benches.rs`: Miscellaneous Bumpalo-specific benchmarks.
 
 The tables of benchmark results listed below are the results for the suite of
-`std::alloc::Allocator`-based benchmarks. They are originally adapted from
-[`blink-alloc`] (another fine bump allocator crate) which was already measuring
-the relative performance between `blink-alloc` and `bumpalo`. I wasn't able to
-reproduce many of their results showing that `blink-alloc` was faster than
-`bumpalo`, however, which was part of the motivation to bring a subset of the
-benchmarks into this repo and document reproduction steps.
+`std::alloc::Allocator`-based benchmarks.
 
 Furthermore, the tables below include a `std::alloc::System` column, but their
 results come with a few caveats. First, in order to implement a `reset` method
@@ -52,29 +47,26 @@ bottlenecked on allocation, or can't abide by the constraints that a bump
 allocator imposes, there's nothing that a bump allocator can do to improve its
 performance.
 
-[`blink-alloc`]: https://github.com/zakarumych/blink-alloc/blob/845b2db273371260eef2e9858386f6c6aa180e98/BENCHMARKS.md
-
 ## Reproducing
 
-The `std::alloc::Allocator`-based benchmarks require using nightly Rust, since
-the `Allocator` trait is still unstable. You must additionally enable Bumpalo's
-`allocator_api` cargo feature:
+The `std::alloc::Allocator`-based benchmarks use the stable standard library
+allocator API:
 
 ```
-$ cargo +nightly bench --bench allocator_api --features allocator_api
+$ cargo bench --bench allocator_api
 ```
 
-The miscellaneous benchmarks require Bumpalo's `collections` cargo feature:
+The miscellaneous benchmarks can be run with:
 
 ```
-$ cargo bench --bench benches --features collections
+$ cargo bench --bench benches
 ```
 
 To update the tables below, use `cargo-criterion` and [`criterion-table`]:
 
 ```
 $ cd bumpalo/benches/
-$ cargo +nightly criterion --features bench_allocator_api \
+$ cargo criterion \
     --bench allocator_api \
     --message-format=json \
     > results.json

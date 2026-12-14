@@ -3,8 +3,6 @@
 //!
 //! [`blink-alloc`]: https://github.com/zakarumych/blink-alloc/blob/845b2db273371260eef2e9858386f6c6aa180e98/benches/bench.rs
 
-#![feature(allocator_api)]
-
 use criterion::*;
 use std::{
     alloc::{AllocError, Allocator, Layout},
@@ -30,17 +28,6 @@ impl BumpAllocator for Bumpalo {
         let b = Bumpalo::with_min_align_and_capacity(cap);
         b.set_allocation_limit(Some(cap));
         b
-    }
-
-    #[inline(always)]
-    fn reset(&mut self) {
-        self.reset();
-    }
-}
-
-impl BumpAllocator for blink_alloc::BlinkAlloc {
-    fn with_capacity(cap: usize) -> Self {
-        blink_alloc::BlinkAlloc::with_chunk_size(cap)
     }
 
     #[inline(always)]
@@ -445,19 +432,15 @@ where
 
 pub fn criterion_benchmark(c: &mut Criterion) {
     bench_allocator_api::<Bumpalo>("bumpalo::Bump", c);
-    bench_allocator_api::<blink_alloc::BlinkAlloc>("blink_alloc::BlinkAlloc", c);
     bench_allocator_api::<SystemAlloc>("std::alloc::System", c);
 
     bench_warm_up::<Bumpalo>("bumpalo::Bump", c);
-    bench_warm_up::<blink_alloc::BlinkAlloc>("blink_alloc::BlinkAlloc", c);
     bench_warm_up::<SystemAlloc>("std::alloc::System", c);
 
     bench_reset::<Bumpalo>("bumpalo::Bump", c);
-    bench_reset::<blink_alloc::BlinkAlloc>("blink_alloc::BlinkAlloc", c);
     bench_reset::<SystemAlloc>("std::alloc::System", c);
 
     bench_vec::<Bumpalo>("bumpalo::Bump", c);
-    bench_vec::<blink_alloc::BlinkAlloc>("blink_alloc::BlinkAlloc", c);
     bench_vec::<SystemAlloc>("std::alloc::System", c);
 }
 

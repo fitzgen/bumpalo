@@ -1,4 +1,6 @@
+use bumpalo::AllocOrInitError;
 use criterion::*;
+use std::fmt::Write as _;
 
 #[derive(Default)]
 struct Small(u8);
@@ -10,7 +12,7 @@ fn alloc<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.alloc(black_box(Default::default()));
+        let val: &mut T = arena.emplace().write(black_box(Default::default()));
         black_box(val);
     }
 }
@@ -19,7 +21,7 @@ fn alloc_with<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.alloc_with(|| black_box(Default::default()));
+        let val: &mut T = arena.emplace().write((|| black_box(Default::default()))());
         black_box(val);
     }
 }
@@ -28,7 +30,8 @@ fn alloc_try_with<T: Default, E>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> = arena.alloc_try_with(|| black_box(Ok(Default::default())));
+        let val: Result<&mut T, E> =
+            ((|| black_box(Ok(Default::default())))()).map(|value| arena.emplace().write(value));
         let _ = black_box(val);
     }
 }
@@ -38,7 +41,8 @@ fn alloc_try_with_err<T, E: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> = arena.alloc_try_with(|| black_box(Err(Default::default())));
+        let val: Result<&mut T, E> =
+            ((|| black_box(Err(Default::default())))()).map(|value| arena.emplace().write(value));
         let _ = black_box(val);
     }
 }
@@ -47,7 +51,9 @@ fn try_alloc<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, _> = arena.try_alloc(black_box(Default::default()));
+        let val: Result<&mut T, _> = arena
+            .try_emplace()
+            .map(|place| place.write(black_box(Default::default())));
         let _ = black_box(val);
     }
 }
@@ -56,7 +62,9 @@ fn try_alloc_with<T: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<T>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, _> = arena.try_alloc_with(|| black_box(Default::default()));
+        let val: Result<&mut T, _> = arena
+            .try_emplace()
+            .map(|place| place.write((|| black_box(Default::default()))()));
         let _ = black_box(val);
     }
 }
@@ -65,8 +73,14 @@ fn try_alloc_try_with<T: Default, E>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(n * std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> =
-            arena.try_alloc_try_with(|| black_box(Ok(Default::default())));
+        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
+            .try_emplace()
+            .map_err(AllocOrInitError::Alloc)
+            .and_then(|place| {
+                ((|| black_box(Ok(Default::default())))())
+                    .map_err(AllocOrInitError::Init)
+                    .map(|value| place.write(value))
+            });
         let _ = black_box(val);
     }
 }
@@ -76,55 +90,56 @@ fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     let arena = bumpalo::Bump::with_capacity(std::mem::size_of::<Result<T, E>>());
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> =
-            arena.try_alloc_try_with(|| black_box(Err(Default::default())));
+        let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
+            .try_emplace()
+            .map_err(AllocOrInitError::Alloc)
+            .and_then(|place| {
+                ((|| black_box(Err(Default::default())))())
+                    .map_err(AllocOrInitError::Init)
+                    .map(|value| place.write(value))
+            });
         let _ = black_box(val);
     }
 }
 
-#[cfg(feature = "collections")]
 fn format_realloc(bump: &bumpalo::Bump, n: usize) {
     let n = criterion::black_box(n);
-    let s = bumpalo::format!(in bump, "Hello {:.*}", n, "World! ");
-    criterion::black_box(s);
+    let mut s = bump.emplace_str();
+    write!(s, "Hello {:.*}", n, "World! ").unwrap();
+    criterion::black_box(s.into_str());
 }
 
-#[cfg(feature = "collections")]
 fn string_from_str_in(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
-    let s = bumpalo::collections::string::String::from_str_in(str, bump);
+    let s = bump.emplace_str_with_capacity(str.len()).write_str(str);
     criterion::black_box(s);
 }
 
-#[cfg(feature = "collections")]
 fn string_push_str(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
-    let mut s = bumpalo::collections::string::String::with_capacity_in(str.len(), bump);
+    let mut s = bump.emplace_str_with_capacity(str.len());
     s.push_str(str);
-    criterion::black_box(s);
+    criterion::black_box(s.into_str());
 }
 
-#[cfg(feature = "collections")]
 fn extend_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
     vec.extend(slice.iter().copied());
     criterion::black_box(vec);
 }
 
-#[cfg(feature = "collections")]
 fn extend_from_slice_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
     vec.extend_from_slice(slice);
     criterion::black_box(vec);
 }
 
-#[cfg(feature = "collections")]
 fn extend_from_slice_copy_u8(bump: &bumpalo::Bump, slice: &[u8]) {
     let slice = criterion::black_box(slice);
-    let mut vec = bumpalo::collections::Vec::<u8>::with_capacity_in(slice.len(), bump);
-    vec.extend_from_slice_copy(slice);
+    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(slice.len(), bump);
+    vec.extend_from_slice(slice);
     criterion::black_box(vec);
 }
 
@@ -223,10 +238,12 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
             group.bench_function("loop over extend_from_slice_copy", |b| {
                 b.iter(|| {
                     bump.reset();
-                    let mut vec =
-                        bumpalo::collections::Vec::<u8>::with_capacity_in(size_to_allocate, &bump);
+                    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(
+                        size_to_allocate,
+                        &bump,
+                    );
                     for slice in black_box(&slices) {
-                        vec.extend_from_slice_copy(slice);
+                        vec.extend_from_slice(slice);
                     }
                     black_box(vec.as_slice());
                 });
@@ -238,9 +255,13 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
             group.bench_function("extend_from_slices_copy", |b| {
                 b.iter(|| {
                     bump.reset();
-                    let mut vec =
-                        bumpalo::collections::Vec::<u8>::with_capacity_in(size_to_allocate, &bump);
-                    vec.extend_from_slices_copy(black_box(slices.as_slice()));
+                    let mut vec = std::vec::Vec::<u8, &bumpalo::Bump>::with_capacity_in(
+                        size_to_allocate,
+                        &bump,
+                    );
+                    for slice in black_box(slices.as_slice()) {
+                        vec.extend_from_slice(slice);
+                    }
                     black_box(vec.as_slice());
                 });
             });

@@ -2,12 +2,24 @@ use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
-#[cfg(feature = "allocator_api")]
 use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::mem;
-#[cfg(feature = "allocator_api")]
 use std::ptr::NonNull;
+
+fn emplace_slice_fill_copy<T: Copy>(bump: &Bump, len: usize, value: T) -> &mut [T] {
+    bump.emplace_slice_with_capacity(len)
+        .write_iter(std::iter::repeat(value).take(len))
+}
+
+fn try_emplace_slice_fill_copy<T: Copy>(
+    bump: &Bump,
+    len: usize,
+    value: T,
+) -> Result<&mut [T], std::alloc::AllocError> {
+    bump.try_emplace_slice_with_capacity(len)
+        .map(|place| place.write_iter(std::iter::repeat(value).take(len)))
+}
 
 const MAX_ALLOCATOR_OPS: usize = 64;
 const MAX_ALLOCATOR_SLICE_LEN: usize = 96;
@@ -131,7 +143,6 @@ fn assert_layout_allocations_match(bump: &mut Bump, live_allocs: &[(usize, usize
 }
 
 #[derive(Clone, Copy, Debug, Mutate)]
-#[cfg(feature = "allocator_api")]
 enum RawCheckpointOp {
     TakeCheckpoint,
     ResetToCheckpoint,
@@ -141,7 +152,6 @@ enum RawCheckpointOp {
     Dealloc,
 }
 
-#[cfg(feature = "allocator_api")]
 impl RawCheckpointOp {
     const MAX_SIZE: usize = 100;
 }
@@ -153,7 +163,7 @@ fn can_allocate_big_values() -> CheckResult<Vec<BigValue>> {
         let mut alloced = vec![];
 
         for vals in values.iter().copied() {
-            alloced.push(bump.alloc(vals));
+            alloced.push(bump.emplace().write(vals));
         }
 
         for (val, alloc) in values.iter().zip(alloced.into_iter()) {
@@ -170,7 +180,7 @@ fn big_allocations_never_overlap() -> CheckResult<Vec<BigValue>> {
         let mut alloced = vec![];
 
         for v in values.iter().copied() {
-            let a = bump.alloc(v);
+            let a = bump.emplace().write(v);
             let start = a as *const _ as usize;
             let end = unsafe { (a as *const BigValue).offset(1) as usize };
             let range = (start, end);
@@ -193,12 +203,12 @@ fn can_allocate_heterogeneous_things_and_they_dont_overlap() -> CheckResult<Vec<
 
         for t in things.iter().copied() {
             let r = match t {
-                Elems::OneT(a) => range(bump.alloc(a)),
-                Elems::TwoT(a, b) => range(bump.alloc([a, b])),
-                Elems::FourT(a, b, c, d) => range(bump.alloc([a, b, c, d])),
-                Elems::OneU(a) => range(bump.alloc(a)),
-                Elems::TwoU(a, b) => range(bump.alloc([a, b])),
-                Elems::FourU(a, b, c, d) => range(bump.alloc([a, b, c, d])),
+                Elems::OneT(a) => range(bump.emplace().write(a)),
+                Elems::TwoT(a, b) => range(bump.emplace().write([a, b])),
+                Elems::FourT(a, b, c, d) => range(bump.emplace().write([a, b, c, d])),
+                Elems::OneU(a) => range(bump.emplace().write(a)),
+                Elems::TwoU(a, b) => range(bump.emplace().write([a, b])),
+                Elems::FourU(a, b, c, d) => range(bump.emplace().write([a, b, c, d])),
             };
 
             for s in &ranges {
@@ -249,7 +259,7 @@ fn alloc_slices() -> CheckResult<Vec<(u8, usize)>> {
         let mut allocated: Vec<(usize, usize)> = vec![];
         for (val, len) in allocs.iter().copied() {
             let len = len % 100;
-            let s = b.alloc_slice_fill_copy(len, val);
+            let s = emplace_slice_fill_copy(&b, len, val);
 
             assert_eq!(s.len(), len);
             assert!(s.iter().all(|v| v == &val));
@@ -270,7 +280,10 @@ fn alloc_slices() -> CheckResult<Vec<(u8, usize)>> {
 fn alloc_strs() -> CheckResult<Vec<String>> {
     check().run(|strings: &Vec<String>| -> Result<(), String> {
         let b = Bump::new();
-        let allocated: Vec<&str> = strings.iter().map(|s| b.alloc_str(s) as &_).collect();
+        let allocated: Vec<&str> = strings
+            .iter()
+            .map(|s| b.emplace_str().write_str(s) as &_)
+            .collect();
         for (expected, actual) in strings.iter().zip(allocated) {
             assert_eq!(expected, actual);
         }
@@ -285,7 +298,7 @@ fn all_allocations_in_a_chunk() -> CheckResult<Vec<BigValue>> {
         let allocated: Vec<&BigValue> = values
             .iter()
             .copied()
-            .map(|val| b.alloc(val) as &_)
+            .map(|val| b.emplace().write(val) as &_)
             .collect();
         let chunks: Vec<(*mut u8, usize)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         for alloc in allocated.into_iter() {
@@ -304,7 +317,7 @@ fn chunks_and_raw_chunks_are_same() -> CheckResult<Vec<BigValue>> {
     check().run(|values: &Vec<BigValue>| -> Result<(), String> {
         let mut b = Bump::new();
         for val in values.iter().copied() {
-            b.alloc(val);
+            b.emplace().write(val);
         }
         let raw_chunks: Vec<(_, _)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         let chunks: Vec<&[_]> = b.iter_allocated_chunks().collect();
@@ -355,7 +368,7 @@ fn allocated_bytes_including_metadata() -> CheckResult<Vec<usize>> {
         for len in allocs.iter().copied() {
             const MAX_LEN: usize = 512;
             let len = len % MAX_LEN;
-            b.alloc_slice_fill_copy(len, 0);
+            emplace_slice_fill_copy(&b, len, 0);
             slice_bytes += len;
             let allocated_bytes = b.allocated_bytes();
             let allocated_bytes_including_metadata = b.allocated_bytes_including_metadata();
@@ -383,7 +396,7 @@ fn allocator_operation_sequences_preserve_chunk_views() -> CheckResult<Allocator
             match op {
                 AllocatorOp::Alloc { value, len } => {
                     let len = usize::from(*len) % MAX_ALLOCATOR_SLICE_LEN;
-                    if let Ok(slice) = bump.try_alloc_slice_fill_copy(len, *value) {
+                    if let Ok(slice) = try_emplace_slice_fill_copy(&bump, len, *value) {
                         assert_eq!(slice, vec![*value; len].as_slice());
                         live_allocs.push(vec![*value; len]);
                     }
@@ -448,19 +461,18 @@ fn layout_allocation_sequences_preserve_alignment_and_containment(
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn extending_from_slice() -> CheckResult<(Vec<usize>, Vec<usize>)> {
     check().run(|input: &(Vec<usize>, Vec<usize>)| -> Result<(), String> {
         let (data1, data2) = input;
         let bump = Bump::new();
 
         // Create a bumpalo Vec with the contents of `data1`
-        let mut vec = bumpalo::collections::Vec::new_in(&bump);
-        vec.extend_from_slice_copy(data1);
+        let mut vec = std::vec::Vec::new_in(&bump);
+        vec.extend_from_slice(data1);
         assert_eq!(vec.as_slice(), data1);
 
         // Extend the Vec using the contents of `data2`
-        vec.extend_from_slice_copy(data2);
+        vec.extend_from_slice(data2);
         // Confirm that the Vec now has the expected number of items
         assert_eq!(vec.len(), data1.len() + data2.len());
         // Confirm that the beginning of the Vec matches `data1`'s elements
@@ -472,7 +484,6 @@ fn extending_from_slice() -> CheckResult<(Vec<usize>, Vec<usize>)> {
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
     check().run(|data: &Vec<Vec<usize>>| -> Result<(), String> {
         let bump = Bump::new();
@@ -489,12 +500,14 @@ fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
         };
 
         // Create a bumpalo `Vec` and populate it with the contents of the first slice.
-        let mut vec = bumpalo::collections::Vec::new_in(&bump);
-        vec.extend_from_slice_copy(first_slice);
+        let mut vec = std::vec::Vec::new_in(&bump);
+        vec.extend_from_slice(first_slice);
         assert_eq!(vec.as_slice(), first_slice);
 
         // Append all of the other slices onto the end of the Vec
-        vec.extend_from_slices_copy(remaining_slices);
+        for slice in remaining_slices {
+            vec.extend_from_slice(slice);
+        }
 
         let total_length: usize = slices.iter().map(|s| s.len()).sum();
         assert_eq!(vec.len(), total_length);
@@ -506,7 +519,6 @@ fn extending_from_slices() -> CheckResult<Vec<Vec<usize>>> {
 }
 
 #[test]
-#[cfg(feature = "collections")]
 fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>> {
     check().run(|data: &Vec<Vec<usize>>| -> Result<(), String> {
         let bump = Bump::new();
@@ -523,22 +535,24 @@ fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>
         };
 
         // Create a bumpalo `Vec` and populate it with the contents of the first slice.
-        let mut vec1 = bumpalo::collections::Vec::new_in(&bump);
-        vec1.extend_from_slice_copy(first_slice);
+        let mut vec1 = std::vec::Vec::new_in(&bump);
+        vec1.extend_from_slice(first_slice);
         assert_eq!(vec1.as_slice(), first_slice);
 
         // Append each remaining slice individually
         for slice in remaining_slices {
-            vec1.extend_from_slice_copy(slice);
+            vec1.extend_from_slice(slice);
         }
 
         // Create a second Vec populated with the contents of the first slice.
-        let mut vec2 = bumpalo::collections::Vec::new_in(&bump);
-        vec2.extend_from_slice_copy(first_slice);
+        let mut vec2 = std::vec::Vec::new_in(&bump);
+        vec2.extend_from_slice(first_slice);
         assert_eq!(vec2.as_slice(), first_slice);
 
         // Append the remaining slices en masse
-        vec2.extend_from_slices_copy(remaining_slices);
+        for slice in remaining_slices {
+            vec2.extend_from_slice(slice);
+        }
 
         // Confirm that the two approaches to extending a Vec resulted in the same data
         assert_eq!(vec1, vec2);
@@ -547,7 +561,6 @@ fn compare_extending_from_slice_and_from_slices() -> CheckResult<Vec<Vec<usize>>
 }
 
 #[test]
-#[cfg(feature = "allocator_api")]
 fn stress_raw_checkpoints() -> CheckResult<Vec<RawCheckpointOp>> {
     check().run(|ops: &Vec<RawCheckpointOp>| -> Result<(), String> {
         use bumpalo::RawCheckpoint;

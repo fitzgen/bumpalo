@@ -2,7 +2,10 @@ use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
+use std::alloc::Layout;
+use std::iter::repeat;
 use std::mem;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MAX_EMPLACE_OPS: usize = 64;
 const MAX_EMPLACE_EXTEND_LEN: usize = 32;
@@ -186,10 +189,10 @@ fn emplace_str_push_strs() -> CheckResult<Vec<String>> {
 
 #[derive(Clone, Copy, Debug, Mutate)]
 enum NoOverlapOp {
-    Emplace,
+    EmplaceU32,
+    EmplaceU64,
     EmplaceSliceWithCapacity,
     EmplaceStr,
-    Alloc,
 }
 
 #[test]
@@ -200,7 +203,11 @@ fn heterogeneous_emplace_no_overlap() -> CheckResult<Vec<NoOverlapOp>> {
 
         for (i, op) in ops.iter().enumerate() {
             let range = match op {
-                NoOverlapOp::Emplace => {
+                NoOverlapOp::EmplaceU32 => {
+                    let r = bump.emplace().write(i as u32);
+                    range_of(r as *const u32, 1)
+                }
+                NoOverlapOp::EmplaceU64 => {
                     let r = bump.emplace().write(i as u64);
                     range_of(r as *const u64, 1)
                 }
@@ -212,10 +219,6 @@ fn heterogeneous_emplace_no_overlap() -> CheckResult<Vec<NoOverlapOp>> {
                 NoOverlapOp::EmplaceStr => {
                     let s = bump.emplace_str().write_str("hi");
                     range_of(s.as_ptr(), s.len())
-                }
-                NoOverlapOp::Alloc => {
-                    let r = bump.alloc(i as u32);
-                    range_of(r as *const u32, 1)
                 }
             };
             if range.0 != range.1 {
@@ -257,7 +260,7 @@ fn emplace_rewind_on_drop() -> CheckResult<Vec<u64>> {
             );
 
             // Verify we can still allocate correctly after the rewind.
-            let r = bump.alloc(*v);
+            let r = bump.emplace().write(*v);
             assert_eq!(*r, *v);
         }
         Ok(())
@@ -285,48 +288,6 @@ fn emplace_slice_rewind_on_drop() -> CheckResult<Vec<u8>> {
                 capacity_before,
                 capacity_after
             );
-        }
-        Ok(())
-    })
-}
-
-#[test]
-fn emplace_equivalence_alloc() -> CheckResult<Vec<u64>> {
-    check().run(|values: &Vec<u64>| -> Result<(), String> {
-        let bump1 = Bump::new();
-        let bump2 = Bump::new();
-        for v in values {
-            let r1 = bump1.alloc(*v);
-            let r2 = bump2.emplace().write(*v);
-            assert_eq!(*r1, *r2);
-        }
-        Ok(())
-    })
-}
-
-#[test]
-fn emplace_equivalence_slice_copy() -> CheckResult<Vec<Vec<u8>>> {
-    check().run(|slices: &Vec<Vec<u8>>| -> Result<(), String> {
-        let bump1 = Bump::new();
-        let bump2 = Bump::new();
-        for s in slices {
-            let r1 = bump1.alloc_slice_copy(s);
-            let r2 = bump2.emplace_slice_with_capacity(s.len()).copy_slice(s);
-            assert_eq!(r1, r2);
-        }
-        Ok(())
-    })
-}
-
-#[test]
-fn emplace_equivalence_str() -> CheckResult<Vec<String>> {
-    check().run(|strings: &Vec<String>| -> Result<(), String> {
-        let bump1 = Bump::new();
-        let bump2 = Bump::new();
-        for s in strings {
-            let r1 = bump1.alloc_str(s);
-            let r2 = bump2.emplace_str_with_capacity(s.len()).write_str(s);
-            assert_eq!(r1, r2);
         }
         Ok(())
     })
@@ -473,4 +434,64 @@ fn issue_330_emplace_slice_clone_grows() {
     let data: Vec<String> = (0..64).map(|i| i.to_string()).collect();
     let result = bump.emplace_slice::<String>().clone_slice(&data);
     assert_eq!(result, data.as_slice());
+}
+
+#[test]
+fn zero_length_slice_allocations_do_not_consume_space() {
+    let b = Bump::new();
+    let u8_layout = Layout::new::<u8>();
+
+    let ptr1 = b.alloc_layout(u8_layout);
+
+    struct MyZeroSizedType;
+
+    b.emplace_slice_with_capacity::<u64>(0).copy_slice(&[]);
+    b.emplace_slice_with_capacity::<String>(0).clone_slice(&[]);
+    b.emplace_slice_with_capacity::<String>(0);
+    b.emplace_slice_with_capacity(0)
+        .write_iter(repeat(42u64).take(0));
+    b.emplace_slice_with_capacity(0)
+        .write_iter(repeat("hello".to_string()).take(0));
+    b.emplace_slice_with_capacity(0)
+        .write_iter(std::iter::repeat_with(String::default).take(0));
+    b.emplace().write(MyZeroSizedType);
+    let ptr2 = b
+        .emplace_slice_with_capacity(0)
+        .write_iter(repeat(42u64).take(0));
+    assert_eq!(ptr2.as_ptr() as usize % mem::align_of::<u64>(), 0);
+
+    let ptr3 = b.alloc_layout(u8_layout);
+    assert_eq!(
+        ptr1.as_ptr() as usize,
+        (ptr3.as_ptr() as usize) + b.min_align().max(u8_layout.align()),
+    );
+}
+
+#[test]
+fn emplace_slice_rewinds_on_panic() {
+    let b = Bump::new();
+    let _prefix = b.emplace().write([1u8; 17]);
+    let allocated_before = b.allocated_bytes();
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut place = b.emplace_slice_with_capacity(8);
+        for i in 0..8 {
+            if i == 3 {
+                panic!("boom");
+            }
+            place.push(i);
+        }
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(b.allocated_bytes(), allocated_before);
+}
+
+#[test]
+#[should_panic(expected = "out of memory")]
+fn emplace_slice_capacity_overflow() {
+    let b = Bump::new();
+
+    b.emplace_slice_with_capacity::<u64>(usize::max_value())
+        .write_iter(std::iter::repeat(0u64));
 }

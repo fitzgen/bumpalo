@@ -1,5 +1,3 @@
-#![cfg(feature = "allocator_api")]
-
 use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
@@ -197,6 +195,100 @@ fn allocator_api_push_a_bunch_of_items() {
     assert_eq!(b.deallocs.load(Relaxed), 0);
     drop(v);
     assert_eq!(b.deallocs.load(Relaxed), 1);
+}
+
+#[test]
+fn allocator_reallocation_behaviors() {
+    const CAPACITY: usize = 4096;
+    let mut bump = Bump::<1>::with_min_align_and_capacity(CAPACITY);
+
+    let layout = Layout::from_size_align(100, 1).unwrap();
+    let p = bump.allocate(layout).unwrap().cast::<u8>();
+    let q = unsafe { bump.shrink(p, layout, Layout::from_size_align(51, 1).unwrap()) }
+        .unwrap()
+        .cast::<u8>();
+    assert_eq!(p, q);
+    bump.reset();
+
+    let layout = Layout::from_size_align(100, 1).unwrap();
+    let p = bump.allocate(layout).unwrap().cast::<u8>();
+    let q = unsafe { bump.shrink(p, layout, Layout::from_size_align(50, 1).unwrap()) }
+        .unwrap()
+        .cast::<u8>();
+    assert_ne!(p, q);
+    bump.reset();
+
+    let layout = Layout::from_size_align(10, 1).unwrap();
+    let p = bump.allocate(layout).unwrap().cast::<u8>();
+    let q = unsafe { bump.grow(p, layout, Layout::from_size_align(11, 1).unwrap()) }
+        .unwrap()
+        .cast::<u8>();
+    assert_eq!(q.as_ptr() as usize, p.as_ptr() as usize - 1);
+    bump.reset();
+
+    let layout = Layout::from_size_align(1, 1).unwrap();
+    let p = bump.allocate(layout).unwrap().cast::<u8>();
+    let q = unsafe { bump.grow(p, layout, Layout::from_size_align(CAPACITY + 1, 1).unwrap()) }
+        .unwrap()
+        .cast::<u8>();
+    assert_ne!(q, p);
+    bump.reset();
+
+    let layout = Layout::from_size_align(1, 1).unwrap();
+    let p = bump.allocate(layout).unwrap().cast::<u8>();
+    let _ = bump.allocate(layout);
+    let q = unsafe { bump.grow(p, layout, Layout::from_size_align(2, 1).unwrap()) }
+        .unwrap()
+        .cast::<u8>();
+    assert_ne!(q.as_ptr() as usize, p.as_ptr() as usize - 1);
+}
+
+#[test]
+fn allocator_grow_from_zero_sized_allocation() {
+    let bump = Bump::new();
+    let old_layout = Layout::from_size_align(0, 1).unwrap();
+    let old_ptr = bump.allocate(old_layout).unwrap().cast::<u8>();
+    let new_size = 64;
+    let new_layout = Layout::from_size_align(new_size, 1).unwrap();
+    let new_ptr = unsafe { bump.grow(old_ptr, old_layout, new_layout) }.unwrap();
+    let new_ptr = new_ptr.cast::<u8>();
+
+    unsafe {
+        for i in 0..new_size {
+            *new_ptr.as_ptr().add(i) = 0xAB;
+        }
+        for i in 0..new_size {
+            assert_eq!(*new_ptr.as_ptr().add(i), 0xAB);
+        }
+    }
+}
+
+#[test]
+fn allocator_grow_non_last_allocation() {
+    let bump = Bump::new();
+    let first_layout = Layout::from_size_align(12000, 4).unwrap();
+    let first = bump.allocate(first_layout).unwrap().cast();
+
+    let second_layout = Layout::from_size_align(1000, 4).unwrap();
+    let _second = bump.allocate(second_layout).unwrap();
+
+    let grown = unsafe {
+        bump.grow(
+            first,
+            first_layout,
+            Layout::from_size_align(24000, 4).unwrap(),
+        )
+    }
+    .unwrap()
+    .cast();
+    let _grown_again = unsafe {
+        bump.grow(
+            grown,
+            Layout::from_size_align(24000, 4).unwrap(),
+            Layout::from_size_align(48000, 4).unwrap(),
+        )
+    }
+    .unwrap();
 }
 
 #[test]
