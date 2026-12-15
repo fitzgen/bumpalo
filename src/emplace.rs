@@ -536,8 +536,22 @@ where
         let new_layout = Layout::array::<T>(new_capacity).map_err(|_| AllocError)?;
 
         let ptr = self.inner.guard.ptr;
+
+        // If another allocation has been made in our `bump` since our buffer
+        // was allocated, then our buffer cannot be grown in place, and must
+        // instead a new buffer must be allocated and the elements moved. When
+        // that happens, we need to update our rewind checkpoint so that
+        // dropping this `EmplaceSlice` frees only our new buffer, and does
+        // *not* free the intervening allocations that prevented the in-place
+        // growth.
+        let new_checkpoint =
+            (!self.bump().is_last_allocation(ptr)).then(|| self.bump().raw_checkpoint());
+
         let new_ptr = unsafe { self.bump().grow_internal(ptr, old_layout, new_layout)? };
 
+        if let Some(checkpoint) = new_checkpoint {
+            self.inner.guard.checkpoint = checkpoint;
+        }
         self.inner.guard.ptr = new_ptr;
         self.inner.ptr = new_ptr.cast();
         self.capacity = new_capacity;
