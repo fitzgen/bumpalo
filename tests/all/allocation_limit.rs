@@ -1,3 +1,5 @@
+#![cfg(feature = "emplace")]
+
 use bumpalo::Bump;
 
 #[test]

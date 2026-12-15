@@ -44,40 +44,10 @@ not invoked.
 This implementation will allocate a new memory chunk from the global allocator
 and then start bump allocating into this new memory chunk.
 
-### Example
-
-```rust
-use bumpalo::Bump;
-
-struct Doggo {
-    cuteness: u64,
-    age: u8,
-    scritches_required: bool,
-}
-
-// Create a new arena to bump allocate into.
-let bump = Bump::new();
-
-// Allocate values into the arena.
-let mut scooter = bump.emplace().write(Doggo {
-    cuteness: u64::MAX,
-    age: 8,
-    scritches_required: true,
-});
-
-// Exclusive, mutable references to the just-allocated value are returned.
-assert!(scooter.scritches_required);
-scooter.age += 1;
-```
-
-### `#![no_std]` Support
-
-Bumpalo is a `no_std` crate by default. It depends only on the `alloc` and `core` crates.
-
-### Using the `Allocator` API
+### Example: `Allocator` API
 
 `Bump` implements the standard library's [`Allocator`] trait, so it can be used
-with allocator-parameterized collections:
+with allocator-parameterized types like `Vec` and `Box`:
 
 ```rust,ignore
 use bumpalo::Bump;
@@ -90,9 +60,48 @@ let mut v = Vec::new_in(&bump);
 v.push(0);
 v.push(1);
 v.push(2);
+assert_eq!(&v, [0, 1, 2]);
 ```
 
 [`Allocator`]: https://doc.rust-lang.org/std/alloc/trait.Allocator.html
+
+### Example: Emplace APIs
+
+The optional `emplace` cargo feature enables APIs that separate allocating space
+from initializing it. This can help construct values directly in their final
+bump-allocated locations (rather than constructing them on the stack and then
+moving them into place), and provides helpers for building values, slices, and
+strings inside a `Bump`:
+
+```rust
+#[cfg(feature = "emplace")]
+{
+    use bumpalo::Bump;
+    use core::fmt::Write;
+
+    let bump = Bump::new();
+
+    // Emplacing single values.
+    let value = bump.emplace().write(42u64);
+    assert_eq!(*value, 42);
+
+    // Emplacing slices.
+    let mut slice = bump.emplace_slice().write_iter(10..15u64);
+    assert_eq!(&*slice, &[10, 11, 12, 13, 14]);
+
+    // Emplacing strings.
+    let mut place = bump.emplace_str();
+    let who = "World";
+    write!(&mut place, "Hello, {who}!")?;
+    let s = place.finish();
+    assert_eq!(&*s, "Hello, World!");
+}
+# Ok::<_, core::fmt::Error>(())
+```
+
+### `#![no_std]` Support
+
+Bumpalo is a `no_std` crate.
 
 ### Minimum Supported Rust Version (MSRV)
 

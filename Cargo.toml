@@ -24,6 +24,7 @@ bench = false
 name = "benches"
 path = "benches/benches.rs"
 harness = false
+required-features = ["emplace"]
 
 [[bench]]
 name = "allocator_api"
@@ -34,6 +35,7 @@ harness = false
 name = "try_alloc"
 path = "tests/try_alloc.rs"
 harness = false
+required-features = ["emplace"]
 
 [dependencies]
 
@@ -48,6 +50,11 @@ rayon-core = { version = "=1.12.1" }
 
 [features]
 default = []
+
+# Enable the emplace APIs.
+emplace = []
+
+# Enable usage of the `std` crate.
 std = []
 
 # [profile.bench]

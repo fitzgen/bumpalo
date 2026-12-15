@@ -1,3 +1,5 @@
+#![cfg(feature = "emplace")]
+
 use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;

@@ -26,7 +26,7 @@ jobs:
     strategy:
       matrix:
         rust_channel: ["stable", "beta", "nightly", "1.100.1"]
-        feature_set: [""]
+        feature_set: ["", "--features emplace"]
         test_args: [""]
         include:
           - rust_channel: "stable"

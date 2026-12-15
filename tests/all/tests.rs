@@ -1,3 +1,5 @@
+#![cfg(feature = "emplace")]
+
 extern crate alloc;
 
 use bumpalo::{Bump, BumpBuilder};
