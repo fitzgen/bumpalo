@@ -1,7 +1,9 @@
 use crate::check::check;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
-use mutatis::Mutate;
+use mutatis::mutators as m;
+use mutatis::Result as MutatisResult;
+use mutatis::{Candidates, Context, DefaultMutate, Generate, Mutate};
 use std::alloc::Layout;
 use std::iter::repeat;
 use std::mem;
@@ -10,13 +12,60 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 const MAX_EMPLACE_OPS: usize = 64;
 const MAX_EMPLACE_EXTEND_LEN: usize = 32;
 const MAX_EMPLACE_RESERVE: usize = 64;
+const MAX_EMPLACE_PLACES: usize = 4;
+const MAX_EMPLACE_CAPACITY: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BoundedUsize<const MAX: usize>(usize);
+
+#[derive(Default)]
+struct BoundedUsizeMutator<const MAX: usize>;
+
+impl<const MAX: usize> DefaultMutate for BoundedUsize<MAX> {
+    type DefaultMutate = BoundedUsizeMutator<MAX>;
+}
+
+impl<const MAX: usize> Generate<BoundedUsize<MAX>> for BoundedUsizeMutator<MAX> {
+    fn generate(&mut self, context: &mut Context) -> MutatisResult<BoundedUsize<MAX>> {
+        self.generate_via_mutate(context, 1)
+    }
+}
+
+impl<const MAX: usize> Mutate<BoundedUsize<MAX>> for BoundedUsizeMutator<MAX> {
+    fn mutate(
+        &mut self,
+        candidates: &mut Candidates<'_>,
+        value: &mut BoundedUsize<MAX>,
+    ) -> MutatisResult<()> {
+        m::mrange(0..=MAX).mutate(candidates, &mut value.0)
+    }
+}
+
+type PlaceIndex = BoundedUsize<{ MAX_EMPLACE_PLACES - 1 }>;
+type ReserveAmount = BoundedUsize<{ MAX_EMPLACE_RESERVE - 1 }>;
+type ResetCapacity = BoundedUsize<MAX_EMPLACE_CAPACITY>;
 
 #[derive(Clone, Debug, Mutate)]
 enum EmplaceSliceOp {
-    Push(u8),
-    Extend(Vec<u8>),
-    Reserve(usize),
-    ShrinkToFit,
+    Push {
+        place: PlaceIndex,
+        value: u8,
+    },
+    Extend {
+        place: PlaceIndex,
+        values: Vec<u8>,
+    },
+    Reserve {
+        place: PlaceIndex,
+        additional: ReserveAmount,
+    },
+    ShrinkToFit {
+        place: PlaceIndex,
+    },
+    ResetPlace {
+        place: PlaceIndex,
+        capacity: Option<ResetCapacity>,
+    },
 }
 
 #[derive(Clone, Debug, Default, Mutate)]
@@ -30,6 +79,146 @@ fn range_of<T>(p: *const T, len: usize) -> (usize, usize) {
 
 fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 < b.1 && b.0 < a.1
+}
+
+fn place(index: usize) -> PlaceIndex {
+    BoundedUsize(index)
+}
+
+fn reserve(additional: usize) -> ReserveAmount {
+    BoundedUsize(additional)
+}
+
+fn capacity(capacity: usize) -> ResetCapacity {
+    BoundedUsize(capacity)
+}
+
+fn reset_place(index: usize, requested_capacity: Option<usize>) -> EmplaceSliceOp {
+    EmplaceSliceOp::ResetPlace {
+        place: place(index),
+        capacity: requested_capacity.map(capacity),
+    }
+}
+
+fn emplace_slice_operation_corpus() -> Vec<EmplaceSliceProgram> {
+    let mut cross_chunk_growth = vec![EmplaceSliceOp::Push {
+        place: place(1),
+        value: 42,
+    }];
+    for _ in 0..10 {
+        cross_chunk_growth.push(reset_place(2, Some(256)));
+        cross_chunk_growth.push(reset_place(3, Some(256)));
+    }
+    cross_chunk_growth.extend([
+        EmplaceSliceOp::Reserve {
+            place: place(0),
+            additional: reserve(63),
+        },
+        reset_place(0, None),
+    ]);
+
+    vec![
+        // Issue #344 reproducer: grow place 0 after place 1 was allocated, then
+        // drop place 0 while place 1 remains live.
+        EmplaceSliceProgram(vec![
+            EmplaceSliceOp::Push {
+                place: place(0),
+                value: 1,
+            },
+            EmplaceSliceOp::Push {
+                place: place(1),
+                value: 42,
+            },
+            EmplaceSliceOp::Reserve {
+                place: place(0),
+                additional: reserve(63),
+            },
+            reset_place(0, None),
+        ]),
+        // Fill later allocations across chunks before growing and dropping
+        // the earlier place.
+        EmplaceSliceProgram(cross_chunk_growth),
+        // Exercise the ordinary operation interleavings, including growth,
+        // shrinking, and replacement with an explicit capacity.
+        EmplaceSliceProgram(vec![
+            EmplaceSliceOp::Push {
+                place: place(0),
+                value: 1,
+            },
+            EmplaceSliceOp::Push {
+                place: place(1),
+                value: 2,
+            },
+            EmplaceSliceOp::Extend {
+                place: place(0),
+                values: vec![3, 4, 5],
+            },
+            EmplaceSliceOp::ShrinkToFit { place: place(1) },
+            EmplaceSliceOp::Reserve {
+                place: place(0),
+                additional: reserve(63),
+            },
+            reset_place(0, Some(17)),
+            EmplaceSliceOp::Extend {
+                place: place(1),
+                values: vec![6, 7],
+            },
+        ]),
+        // Exercise zero-capacity places and empty writes.
+        EmplaceSliceProgram(vec![
+            reset_place(0, Some(0)),
+            EmplaceSliceOp::Extend {
+                place: place(0),
+                values: vec![],
+            },
+            EmplaceSliceOp::Push {
+                place: place(1),
+                value: 8,
+            },
+            EmplaceSliceOp::Reserve {
+                place: place(0),
+                additional: reserve(63),
+            },
+            reset_place(0, Some(0)),
+        ]),
+    ]
+}
+
+#[test]
+fn growing_place_drop_preserves_intervening_allocation() {
+    let bump = Bump::with_capacity(8192);
+
+    let mut place = bump.emplace_slice_with_capacity::<u8>(1);
+    place.push(1);
+
+    let survivor = bump.emplace().write(42_u64);
+    let survivor_range = range_of(survivor as *const u64, 1);
+
+    place.reserve_exact(256);
+    drop(place);
+
+    let replacement = bump
+        .emplace_slice_with_capacity(512)
+        .copy_slice(&[0_u8; 512]);
+
+    assert!(!ranges_overlap(
+        survivor_range,
+        range_of(replacement.as_ptr(), replacement.len())
+    ));
+    assert_eq!(*survivor, 42);
+}
+
+#[test]
+fn growing_place_drop_keeps_intervening_chunk() {
+    let bump = Bump::new();
+    let mut place = bump.emplace_slice_with_capacity::<u8>(1);
+    place.push(1);
+    let survivor = bump.emplace().write(42_u64);
+    place.reserve_exact(bump.chunk_capacity() + 4096);
+    let grown = bump.allocated_bytes();
+    drop(place);
+    assert_eq!(bump.allocated_bytes(), grown);
+    assert_eq!(*survivor, 42);
 }
 
 #[test]
@@ -67,41 +256,61 @@ fn try_emplace_single_roundtrip() -> CheckResult<Vec<u32>> {
 
 #[test]
 fn emplace_slice_operation_sequences() -> CheckResult<EmplaceSliceProgram> {
-    check().run(|program: &EmplaceSliceProgram| -> Result<(), String> {
-        let bump = Bump::new();
-        let mut place = bump.emplace_slice::<u8>();
-        let mut model: Vec<u8> = Vec::new();
+    check().run_with(
+        m::default::<EmplaceSliceProgram>(),
+        emplace_slice_operation_corpus(),
+        |program: &EmplaceSliceProgram| -> Result<(), String> {
+            let bump = Bump::new();
 
-        for op in program.0.iter().take(MAX_EMPLACE_OPS) {
-            match op {
-                EmplaceSliceOp::Push(val) => {
-                    place.push(*val);
-                    model.push(*val);
+            let mut places: Vec<_> = (0..MAX_EMPLACE_PLACES)
+                .map(|_| bump.emplace_slice::<u8>())
+                .collect();
+            let mut models = vec![Vec::new(); MAX_EMPLACE_PLACES];
+
+            for op in program.0.iter().take(MAX_EMPLACE_OPS) {
+                match op {
+                    EmplaceSliceOp::Push { place, value } => {
+                        places[place.0].push(*value);
+                        models[place.0].push(*value);
+                    }
+                    EmplaceSliceOp::Extend { place, values } => {
+                        let values = &values[..values.len().min(MAX_EMPLACE_EXTEND_LEN)];
+                        places[place.0].extend(values.iter().copied());
+                        models[place.0].extend(values.iter().copied());
+                    }
+                    EmplaceSliceOp::Reserve { place, additional } => {
+                        places[place.0].reserve(additional.0);
+                        assert!(places[place.0].capacity() >= places[place.0].len() + additional.0);
+                    }
+                    EmplaceSliceOp::ShrinkToFit { place } => {
+                        places[place.0].shrink_to_fit();
+                    }
+                    EmplaceSliceOp::ResetPlace { place, capacity } => {
+                        let old_place = places.remove(place.0);
+                        drop(old_place);
+                        let new_place = match capacity {
+                            Some(capacity) => bump.emplace_slice_with_capacity(capacity.0),
+                            None => bump.emplace_slice(),
+                        };
+                        places.insert(place.0, new_place);
+                        models[place.0].clear();
+                    }
                 }
-                EmplaceSliceOp::Extend(vals) => {
-                    let vals = &vals[..vals.len().min(MAX_EMPLACE_EXTEND_LEN)];
-                    place.extend(vals.iter().copied());
-                    model.extend(vals.iter().copied());
-                }
-                EmplaceSliceOp::Reserve(n) => {
-                    let n = *n % MAX_EMPLACE_RESERVE;
-                    place.reserve(n);
-                    assert!(place.capacity() >= place.len() + n);
-                }
-                EmplaceSliceOp::ShrinkToFit => {
-                    place.shrink_to_fit();
+
+                for (place, model) in places.iter().zip(&models) {
+                    assert_eq!(place.len(), model.len());
+                    assert!(place.capacity() >= place.len());
+                    assert_eq!(place.as_slice(), model.as_slice());
                 }
             }
 
-            assert_eq!(place.len(), model.len());
-            assert!(place.capacity() >= place.len());
-            assert_eq!(place.as_slice(), model.as_slice());
-        }
-
-        let result = place.into_mut_slice();
-        assert_eq!(result, model.as_slice());
-        Ok(())
-    })
+            for (place, model) in places.into_iter().zip(models) {
+                let result = place.into_mut_slice();
+                assert_eq!(result, model.as_slice());
+            }
+            Ok(())
+        },
+    )
 }
 
 #[test]
