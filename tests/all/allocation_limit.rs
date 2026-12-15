@@ -19,7 +19,7 @@ fn change_allocation_limit_with_live_allocations() {
 
     bump.set_allocation_limit(Some(512));
 
-    bump.emplace().write(10);
+    std::boxed::Box::leak(bump.emplace().write(10));
 
     assert!(bump
         .try_emplace()
@@ -41,7 +41,7 @@ fn remove_allocation_limit_with_live_allocations() {
 
     bump.set_allocation_limit(Some(512));
 
-    bump.emplace().write(10);
+    std::boxed::Box::leak(bump.emplace().write(10));
 
     assert!(bump
         .try_emplace()
@@ -75,11 +75,11 @@ fn reset_preserves_allocation_limits() {
 fn reset_updates_allocated_bytes() {
     let mut bump = Bump::new();
 
-    bump.emplace().write([0; 1 << 9]);
+    std::boxed::Box::leak(bump.emplace().write([0; 1 << 9]));
 
     // This second allocation should be a big enough one
     // after the first to force a new chunk allocation
-    bump.emplace().write([0; 1 << 9]);
+    std::boxed::Box::leak(bump.emplace().write([0; 1 << 9]));
 
     let allocated_bytes_before_reset = bump.allocated_bytes();
 

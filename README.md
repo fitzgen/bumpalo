@@ -59,7 +59,7 @@ struct Doggo {
 let bump = Bump::new();
 
 // Allocate values into the arena.
-let scooter = bump.emplace().write(Doggo {
+let mut scooter = bump.emplace().write(Doggo {
     cuteness: u64::MAX,
     age: 8,
     scritches_required: true,

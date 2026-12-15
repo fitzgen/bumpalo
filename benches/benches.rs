@@ -1,5 +1,6 @@
 use bumpalo::{AllocOrInitError, BumpBuilder};
 use criterion::*;
+use std::boxed::Box;
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -26,7 +27,7 @@ fn alloc<T: Default>(n: usize) {
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.emplace().write(black_box(Default::default()));
+        let val: &mut T = Box::leak(arena.emplace::<T>().write(black_box(Default::default())));
         black_box(val);
     }
 }
@@ -37,7 +38,11 @@ fn alloc_with<T: Default>(n: usize) {
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.emplace().write((|| black_box(Default::default()))());
+        let val: &mut T = Box::leak(
+            arena
+                .emplace::<T>()
+                .write((|| black_box(Default::default()))()),
+        );
         black_box(val);
     }
 }
@@ -48,8 +53,8 @@ fn alloc_try_with<T: Default, E>(n: usize) {
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> =
-            ((|| black_box(Ok(Default::default())))()).map(|value| arena.emplace().write(value));
+        let val: Result<&mut T, E> = ((|| black_box(Ok(Default::default())))())
+            .map(|value| Box::leak(arena.emplace::<T>().write(value)));
         let _ = black_box(val);
     }
 }
@@ -61,8 +66,8 @@ fn alloc_try_with_err<T, E: Default>(n: usize) {
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> =
-            ((|| black_box(Err(Default::default())))()).map(|value| arena.emplace().write(value));
+        let val: Result<&mut T, E> = ((|| black_box(Err(Default::default())))())
+            .map(|value| Box::leak(arena.emplace::<T>().write(value)));
         let _ = black_box(val);
     }
 }
@@ -74,8 +79,8 @@ fn try_alloc<T: Default>(n: usize) {
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, _> = arena
-            .try_emplace()
-            .map(|place| place.write(black_box(Default::default())));
+            .try_emplace::<T>()
+            .map(|place| Box::leak(place.write(black_box(Default::default()))));
         let _ = black_box(val);
     }
 }
@@ -87,8 +92,8 @@ fn try_alloc_with<T: Default>(n: usize) {
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, _> = arena
-            .try_emplace()
-            .map(|place| place.write((|| black_box(Default::default()))()));
+            .try_emplace::<T>()
+            .map(|place| Box::leak(place.write((|| black_box(Default::default()))())));
         let _ = black_box(val);
     }
 }
@@ -100,12 +105,12 @@ fn try_alloc_try_with<T: Default, E>(n: usize) {
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
-            .try_emplace()
+            .try_emplace::<T>()
             .map_err(AllocOrInitError::Alloc)
             .and_then(|place| {
                 ((|| black_box(Ok(Default::default())))())
                     .map_err(AllocOrInitError::Init)
-                    .map(|value| place.write(value))
+                    .map(|value| Box::leak(place.write(value)))
             });
         let _ = black_box(val);
     }
@@ -119,12 +124,12 @@ fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
-            .try_emplace()
+            .try_emplace::<T>()
             .map_err(AllocOrInitError::Alloc)
             .and_then(|place| {
                 ((|| black_box(Err(Default::default())))())
                     .map_err(AllocOrInitError::Init)
-                    .map(|value| place.write(value))
+                    .map(|value| Box::leak(place.write(value)))
             });
         let _ = black_box(val);
     }
@@ -134,7 +139,7 @@ fn format_realloc(bump: &bumpalo::Bump, n: usize) {
     let n = criterion::black_box(n);
     let mut s = bump.emplace_str();
     write!(s, "Hello {:.*}", n, "World! ").unwrap();
-    criterion::black_box(s.into_str());
+    criterion::black_box(s.finish());
 }
 
 fn string_from_str_in(bump: &bumpalo::Bump, str: &str) {
@@ -147,7 +152,7 @@ fn string_push_str(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
     let mut s = bump.emplace_str_with_capacity(str.len());
     s.push_str(str);
-    criterion::black_box(s.into_str());
+    criterion::black_box(s.finish());
 }
 
 fn extend_u8(bump: &bumpalo::Bump, slice: &[u8]) {

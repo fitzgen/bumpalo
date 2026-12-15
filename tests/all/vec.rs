@@ -73,14 +73,14 @@ fn recursive_vecs() {
     }
 
     let bump = Bump::new();
-    let node1: &Node = bump.emplace().write(Node {
+    let node1: &Node = std::boxed::Box::leak(bump.emplace().write(Node {
         myself: Cell::new(None),
         edges: Cell::new(BumpVec::new_in(&bump)),
-    });
-    let node2: &Node = bump.emplace().write(Node {
+    }));
+    let node2: &Node = std::boxed::Box::leak(bump.emplace().write(Node {
         myself: Cell::new(None),
         edges: Cell::new(BumpVec::new_in(&bump)),
-    });
+    }));
 
     node1.myself.set(Some(node1));
     let mut node1_edges = BumpVec::new_in(&bump);

@@ -1,20 +1,23 @@
-use super::{oom, AllocError, Bump, RewindGuard};
+use super::{oom, AllocError, Bump};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::alloc::{Allocator, Layout};
 use core::fmt;
-use core::mem::{self, MaybeUninit};
+use core::mem::{self, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
 use core::slice;
 use core::str;
 
 /// An in-place allocation builder for a single value of type `T`.
 ///
-/// Created by [`Bump::emplace`] or [`Bump::try_emplace`]. Space for `T` is
-/// allocated when the `Emplace` is created, and initialization is deferred
-/// until you call [`write`](Emplace::write) or
+/// Created by [`Bump::emplace`] or [`Bump::try_emplace`].
+///
+/// Space for `T` is allocated when the `Emplace` is created, and initialization
+/// is deferred until you call [`write`](Emplace::write) or
 /// [`assume_init`](Emplace::assume_init).
 ///
-/// If the `Emplace` is dropped without being finalized, the allocation is
-/// automatically rewound (reclaimed) in the bump allocator.
+/// If the `Emplace` is dropped without being finalized, its box is dropped and
+/// the bump allocator deallocates the allocation when possible.
 ///
 /// ## Example
 ///
@@ -24,23 +27,23 @@ use core::str;
 /// assert_eq!(*x, 42);
 /// ```
 pub struct Emplace<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
-    guard: RewindGuard<'a, MIN_ALIGN, A>,
-    ptr: NonNull<MaybeUninit<T>>,
+    inner: Box<MaybeUninit<T>, &'a Bump<MIN_ALIGN, A>>,
 }
 
 impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for Emplace<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Emplace").field("ptr", &self.ptr).finish()
+        f.debug_struct("Emplace")
+            .field("ptr", &(self.as_uninit() as *const MaybeUninit<T>))
+            .finish()
     }
 }
 
 impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
-    /// # Safety
-    ///
-    /// `guard` must wrap a pointer that is valid for `MaybeUninit<T>`.
-    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN, A>) -> Self {
-        let ptr = guard.ptr.cast::<MaybeUninit<T>>();
-        Self { guard, ptr }
+    pub(crate) fn new(bump: &'a Bump<MIN_ALIGN, A>) -> Result<Self, AllocError> {
+        let ptr = bump.try_alloc_layout(Layout::new::<T>())?;
+        // Safety: `ptr` was just allocated with the layout of `T` from `bump`.
+        let inner = unsafe { Box::from_raw_in(ptr.cast::<MaybeUninit<T>>().as_ptr(), bump) };
+        Ok(Self { inner })
     }
 
     /// Get a shared reference to the underlying `MaybeUninit<T>`.
@@ -55,7 +58,7 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// ```
     #[inline]
     pub fn as_uninit(&self) -> &MaybeUninit<T> {
-        unsafe { self.ptr.as_ref() }
+        &*self.inner
     }
 
     /// Get an exclusive reference to the underlying `MaybeUninit<T>`.
@@ -73,10 +76,12 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// ```
     #[inline]
     pub fn as_uninit_mut(&mut self) -> &mut MaybeUninit<T> {
-        unsafe { self.ptr.as_mut() }
+        &mut *self.inner
     }
 
     /// Finalize this place, assuming the value has been initialized.
+    ///
+    /// Returns an owning [`Box`] that uses the bump allocator.
     ///
     /// # Safety
     ///
@@ -93,13 +98,12 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// assert_eq!(*val, 42);
     /// ```
     #[inline]
-    pub unsafe fn assume_init(self) -> &'a mut T {
-        self.guard.finish();
-        unsafe { &mut *self.ptr.as_ptr().cast::<T>() }
+    pub unsafe fn assume_init(self) -> Box<T, &'a Bump<MIN_ALIGN, A>> {
+        unsafe { self.inner.assume_init() }
     }
 
-    /// Finalize this place, returning the raw `MaybeUninit<T>` without
-    /// requiring initialization.
+    /// Finalize this place, returning the allocator-backed
+    /// `Box<MaybeUninit<T>, &Bump>` without requiring initialization.
     ///
     /// The caller is responsible for ensuring the memory is properly
     /// initialized before the returned reference is read.
@@ -109,18 +113,20 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// ```
     /// let bump = bumpalo::Bump::new();
     /// let place = bump.emplace::<u64>();
-    /// let uninit: &mut std::mem::MaybeUninit<u64> = place.into_uninit();
+    /// let mut uninit = place.into_uninit();
     /// uninit.write(123);
-    /// let val = unsafe { uninit.assume_init_ref() };
+    /// let val = unsafe { uninit.assume_init() };
     /// assert_eq!(*val, 123);
     /// ```
     #[inline]
-    pub fn into_uninit(self) -> &'a mut MaybeUninit<T> {
-        self.guard.finish();
-        unsafe { &mut *self.ptr.as_ptr() }
+    pub fn into_uninit(self) -> Box<MaybeUninit<T>, &'a Bump<MIN_ALIGN, A>> {
+        self.inner
     }
 
-    /// Write a value into this place and return an exclusive reference to it.
+    /// Write a value into this place and return the boxed value.
+    ///
+    /// The result is an owning [`Box<T, &Bump>`][Box] that drops the inner `T`
+    /// value when the box itself is dropped.
     ///
     /// ## Example
     ///
@@ -129,29 +135,67 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// let x = bump.emplace().write(42u64);
     /// assert_eq!(*x, 42);
     /// ```
+    ///
+    /// ## `Drop` Implementations and Cyclic References
+    ///
+    /// The `T` will be dropped when the `Box` is dropped, same as with any
+    /// other `Box`.
+    ///
+    /// However, this means that you cannot construct reference cycles between
+    /// `Box`ed values inside the [`Bump`] arena: if `a` references `b` and `b`
+    /// references `a`, then neither can be dropped because the other is still
+    /// holding a reference to it.
+    ///
+    /// If you need cyclic references, you can opt out of dropping the `T` via
+    /// [`Box::leak`] to get a reference of the same lifetime as the
+    /// `&Bump`. Note that the `T` values' *allocation storage* is not leaked,
+    /// and will still be reclaimed when the `Bump` itself is dropped or
+    /// [`reset`][Bump::reset].
+    ///
+    /// For example, you can create a circular linked list with code like this:
+    ///
+    /// ```
+    /// use std::cell::Cell;
+    /// use std::boxed::Box;
+    ///
+    /// struct Node<'a> {
+    ///     next: Cell<Option<&'a Node<'a>>>,
+    /// }
+    ///
+    /// let bump = bumpalo::Bump::new();
+    ///
+    /// // Allocate a linked-list node.
+    /// let node = bump.emplace().write(Node {
+    ///     next: Cell::new(None),
+    /// });
+    ///
+    /// // Leak it into a reference, opting out of drops.
+    /// let node = Box::leak(node);
+    ///
+    /// // Now the node can safely refer to itself, creating a reference cycle.
+    /// node.next.set(Some(node));
+    /// assert!(node.next.get().is_some());
+    /// ```
     #[inline]
-    pub fn write(self, value: T) -> &'a mut T {
-        unsafe {
-            ptr::write(self.ptr.as_ptr().cast::<T>(), value);
-            self.assume_init()
-        }
+    pub fn write(self, value: T) -> Box<T, &'a Bump<MIN_ALIGN, A>> {
+        Box::write(self.inner, value)
     }
 }
 
 /// An in-place allocation builder for slices of `T`.
 ///
 /// Created by [`Bump::emplace_slice`], [`Bump::emplace_slice_with_capacity`],
-/// or their `try_*` variants. Elements can be added incrementally via
-/// [`push`](EmplaceSlice::push), [`extend`](EmplaceSlice::extend), or
-/// [`extend_from_slice_copy`](EmplaceSlice::extend_from_slice_copy), or all
-/// at once via [`copy_slice`](EmplaceSlice::copy_slice),
-/// [`clone_slice`](EmplaceSlice::clone_slice), or
-/// [`write_iter`](EmplaceSlice::write_iter).
+/// or their `try_*` variants.
 ///
-/// Finalize with [`into_mut_slice`](EmplaceSlice::into_mut_slice) or
-/// [`into_slice`](EmplaceSlice::into_slice) to get the resulting bump-allocated
-/// slice. If dropped without finalizing, the allocation is automatically
-/// rewound.
+/// Elements can be added incrementally via [`push`][EmplaceSlice::push],
+/// [`extend`][EmplaceSlice::extend], and
+/// [`extend_from_slice`][EmplaceSlice::extend_from_slice], or all at once via
+/// [`clone_slice`][EmplaceSlice::clone_slice] and
+/// [`write_iter`][EmplaceSlice::write_iter].
+///
+/// Finalize with [`finish`][EmplaceSlice::finish] to get the resulting
+/// bump-allocated slice. If dropped without finalizing, any pushed elements are
+/// dropped and the bump allocator deallocates the allocation when possible.
 ///
 /// ## Example
 ///
@@ -161,21 +205,20 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
 /// place.push(1);
 /// place.push(2);
 /// place.push(3);
-/// let slice = place.into_mut_slice();
-/// assert_eq!(slice, &[1, 2, 3]);
+/// let slice = place.finish();
+/// assert_eq!(&*slice, &[1, 2, 3]);
 /// ```
 pub struct EmplaceSlice<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
-    inner: Emplace<'a, T, MIN_ALIGN, A>,
-    len: usize,
-    capacity: usize,
+    bump: &'a Bump<MIN_ALIGN, A>,
+    vec: Vec<T, &'a Bump<MIN_ALIGN, A>>,
 }
 
 impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for EmplaceSlice<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EmplaceSlice")
             .field("ptr", &self.base_ptr())
-            .field("len", &self.len)
-            .field("capacity", &self.capacity)
+            .field("len", &self.vec.len())
+            .field("capacity", &self.vec.capacity())
             .finish()
     }
 }
@@ -184,23 +227,36 @@ impl<'a, T, const MIN_ALIGN: usize, A: Allocator> EmplaceSlice<'a, T, MIN_ALIGN,
 where
     T: Sized,
 {
+    pub(crate) fn new(bump: &'a Bump<MIN_ALIGN, A>, capacity: usize) -> Result<Self, AllocError> {
+        let (layout, capacity) = if mem::size_of::<T>() == 0 {
+            (Layout::new::<T>(), usize::MAX)
+        } else {
+            (
+                Layout::array::<T>(capacity).map_err(|_| AllocError)?,
+                capacity,
+            )
+        };
+        let ptr = bump.try_alloc_layout(layout)?;
+        Ok(unsafe { Self::from_raw(bump, ptr, capacity) })
+    }
+
     /// # Safety
     ///
-    /// `guard` must wrap a pointer that is valid for `Layout::array::<T>(capacity)`.
-    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN, A>, capacity: usize) -> Self {
+    /// `ptr` must be valid for `Layout::array::<T>(capacity)` allocated from
+    /// `bump`.
+    unsafe fn from_raw(bump: &'a Bump<MIN_ALIGN, A>, ptr: NonNull<u8>, capacity: usize) -> Self {
         Self {
-            inner: Emplace::new(guard),
-            len: 0,
-            capacity,
+            bump,
+            vec: Vec::from_raw_parts_in(ptr.cast().as_ptr(), 0, capacity, bump),
         }
     }
 
     fn base_ptr(&self) -> *mut T {
-        self.inner.ptr.as_ptr().cast::<T>()
+        self.vec.as_ptr().cast_mut()
     }
 
     fn bump(&self) -> &'a Bump<MIN_ALIGN, A> {
-        self.inner.guard.bump
+        self.bump
     }
 
     /// Get the full capacity as a shared slice of `MaybeUninit<T>`.
@@ -215,7 +271,12 @@ where
     /// ```
     #[inline]
     pub fn as_uninit(&self) -> &[MaybeUninit<T>] {
-        unsafe { slice::from_raw_parts(self.base_ptr().cast::<MaybeUninit<T>>(), self.capacity) }
+        unsafe {
+            slice::from_raw_parts(
+                self.base_ptr().cast::<MaybeUninit<T>>(),
+                self.vec.capacity(),
+            )
+        }
     }
 
     /// Get the full capacity as an exclusive slice of `MaybeUninit<T>`.
@@ -233,17 +294,21 @@ where
     #[inline]
     pub fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<T>] {
         unsafe {
-            slice::from_raw_parts_mut(self.base_ptr().cast::<MaybeUninit<T>>(), self.capacity)
+            slice::from_raw_parts_mut(
+                self.base_ptr().cast::<MaybeUninit<T>>(),
+                self.vec.capacity(),
+            )
         }
     }
 
-    /// Finalize this place, assuming all `self.len()` elements are initialized.
+    /// Finalize this place, assuming all `self.capacity()` elements are
+    /// initialized.
     ///
-    /// Shrinks the allocation to fit, then returns the initialized slice.
+    /// Returns the full allocation as an initialized boxed slice.
     ///
     /// # Safety
     ///
-    /// All `self.len()` elements must have been written (e.g. via
+    /// All `self.capacity()` elements must have been written (e.g. via
     /// [`push`](EmplaceSlice::push) or manual writes to
     /// [`as_uninit_mut`](EmplaceSlice::as_uninit_mut)).
     ///
@@ -251,23 +316,20 @@ where
     ///
     /// ```
     /// let bump = bumpalo::Bump::new();
-    /// let mut place = bump.emplace_slice::<u8>();
-    /// place.push(1);
-    /// place.push(2);
+    /// let mut place = bump.emplace_slice_with_capacity::<u8>(2);
+    /// place.as_uninit_mut()[0].write(1);
+    /// place.as_uninit_mut()[1].write(2);
     /// let s = unsafe { place.assume_init() };
-    /// assert_eq!(s, &[1, 2]);
+    /// assert_eq!(&*s, &[1, 2]);
     /// ```
     #[inline]
-    pub unsafe fn assume_init(mut self) -> &'a mut [T] {
-        self.shrink(self.len);
-        let len = self.len;
-        let ptr = self.base_ptr();
-        self.inner.guard.finish();
-        unsafe { slice::from_raw_parts_mut(ptr, len) }
+    pub unsafe fn assume_init(mut self) -> Box<[T], &'a Bump<MIN_ALIGN, A>> {
+        self.vec.set_len(self.vec.capacity());
+        self.vec.into_boxed_slice()
     }
 
-    /// Finalize this place, returning the full capacity as an exclusive slice
-    /// of `MaybeUninit<T>` without requiring initialization.
+    /// Finalize this place, returning the full capacity as a boxed slice of
+    /// `MaybeUninit<T>` without requiring initialization.
     ///
     /// The caller is responsible for ensuring that any positions they read from
     /// the returned slice have been properly initialized.
@@ -281,11 +343,16 @@ where
     /// assert!(uninit.len() >= 4);
     /// ```
     #[inline]
-    pub fn into_uninit(self) -> &'a mut [MaybeUninit<T>] {
-        let cap = self.capacity;
-        let ptr = self.base_ptr().cast::<MaybeUninit<T>>();
-        self.inner.guard.finish();
-        unsafe { slice::from_raw_parts_mut(ptr, cap) }
+    pub fn into_uninit(self) -> Box<[MaybeUninit<T>], &'a Bump<MIN_ALIGN, A>> {
+        let bump = self.bump;
+        let vec = self.vec;
+        let cap = vec.capacity();
+        let ptr = vec.as_ptr().cast_mut().cast::<MaybeUninit<T>>();
+        mem::forget(vec);
+
+        // Safety: the pointer is valid for `cap` elements of type
+        // `MaybeUninit<T>` and was allocated from `bump`.
+        unsafe { Box::from_raw_in(ptr::slice_from_raw_parts_mut(ptr, cap), bump) }
     }
 
     /// Get the element capacity of this `[T]` place.
@@ -301,7 +368,7 @@ where
     /// ```
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.vec.capacity()
     }
 
     /// Get the number of initialized elements in this place.
@@ -317,7 +384,7 @@ where
     /// ```
     #[inline]
     pub fn len(&self) -> usize {
-        self.len
+        self.vec.len()
     }
 
     /// Returns `true` if no elements have been written.
@@ -333,7 +400,7 @@ where
     /// ```
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.vec.is_empty()
     }
 
     /// Get the initialized elements as a shared slice.
@@ -349,7 +416,7 @@ where
     /// ```
     #[inline]
     pub fn as_slice(&self) -> &[T] {
-        unsafe { slice::from_raw_parts(self.base_ptr(), self.len) }
+        self.vec.as_slice()
     }
 
     /// Get the initialized elements as an exclusive slice.
@@ -366,11 +433,11 @@ where
     /// ```
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
-        unsafe { slice::from_raw_parts_mut(self.base_ptr(), self.len) }
+        self.vec.as_mut_slice()
     }
 
-    /// Finalize this place and return the initialized elements as a shared
-    /// slice.
+    /// Finalize this place and return the initialized elements as an owning
+    /// bump-allocated boxed slice.
     ///
     /// The allocation is shrunk to fit the initialized elements.
     ///
@@ -381,37 +448,39 @@ where
     /// let mut place = bump.emplace_slice::<u32>();
     /// place.push(10);
     /// place.push(20);
-    /// let s: &[u32] = place.into_slice();
-    /// assert_eq!(s, &[10, 20]);
+    /// let boxed = place.finish();
+    /// assert_eq!(&*boxed, &[10, 20]);
     /// ```
-    #[inline]
-    pub fn into_slice(self) -> &'a [T] {
-        self.into_mut_slice()
-    }
-
-    /// Finalize this place and return the initialized elements as an exclusive
-    /// slice.
     ///
-    /// The allocation is shrunk to fit the initialized elements.
+    /// ## `Drop` Implementations and Cyclic References
     ///
-    /// ## Example
+    /// The elements will be dropped when the `Box` is dropped, same as with
+    /// any other `Box`. If the slice contains references into the same bump
+    /// arena, use [`Box::leak`] when you need those references to remain valid
+    /// for the lifetime of the bump:
     ///
     /// ```
+    /// use std::boxed::Box;
+    /// use std::cell::Cell;
+    ///
+    /// struct Node<'a> {
+    ///     next: Cell<Option<&'a Node<'a>>>,
+    /// }
+    ///
     /// let bump = bumpalo::Bump::new();
-    /// let mut place = bump.emplace_slice::<u32>();
-    /// place.push(10);
-    /// place.push(20);
-    /// let s = place.into_mut_slice();
-    /// s[0] = 99;
-    /// assert_eq!(s, &[99, 20]);
+    /// let node = bump.emplace_slice::<Node>().write_iter([Node {
+    ///     next: Cell::new(None),
+    /// }]);
+    /// let node = Box::leak(node);
+    /// node[0].next.set(Some(&node[0]));
+    /// assert!(node[0].next.get().is_some());
     /// ```
     #[inline]
-    pub fn into_mut_slice(mut self) -> &'a mut [T] {
-        self.shrink(self.len);
-        let len = self.len;
-        let ptr = self.base_ptr();
-        self.inner.guard.finish();
-        unsafe { slice::from_raw_parts_mut(ptr, len) }
+    pub fn finish(self) -> Box<[T], &'a Bump<MIN_ALIGN, A>> {
+        let mut this = self;
+        let len = this.vec.len();
+        this.shrink(len);
+        this.vec.into_boxed_slice()
     }
 
     /// Shrink this place to the given new capacity.
@@ -461,20 +530,34 @@ where
     /// ```
     #[inline]
     pub fn try_shrink(&mut self, new_capacity: usize) -> Result<(), AllocError> {
-        if new_capacity >= self.capacity || mem::size_of::<T>() == 0 {
+        // TODO: replace all this with `Vec::try_shrink_to` once that is stable
+        // in our MSRV.
+
+        let capacity = self.vec.capacity();
+        let len = self.vec.len();
+        if new_capacity >= capacity || mem::size_of::<T>() == 0 {
             return Ok(());
         }
-        debug_assert!(new_capacity >= self.len);
-        let new_capacity = new_capacity.max(self.len);
 
-        let old_layout = Layout::array::<T>(self.capacity).unwrap();
+        let new_capacity = new_capacity.max(len);
+
+        let old_layout = Layout::array::<T>(capacity).unwrap();
         let new_layout = Layout::array::<T>(new_capacity).unwrap();
 
-        let ptr = self.inner.guard.ptr;
-        let new_ptr = unsafe { Bump::shrink(self.bump(), ptr, old_layout, new_layout)? };
-        self.inner.guard.ptr = new_ptr;
-        self.inner.ptr = new_ptr.cast();
-        self.capacity = new_capacity;
+        // First, try to shrink. If it fails, the allocation is left as-is, so
+        // we also want to leave the vec as-is.
+        let ptr = unsafe { NonNull::new_unchecked(self.base_ptr().cast::<u8>()) };
+        let new_ptr = unsafe { self.bump().shrink(ptr, old_layout, new_layout)? };
+
+        // Now that the shrinking succeeded, we need to update our vec. We must
+        // be careful (e.g. not to run its drop implementation) here, as its
+        // pointer is currently stale.
+        let bump = self.bump;
+        let vec = ManuallyDrop::new(mem::replace(&mut self.vec, Vec::new_in(bump)));
+        let len = vec.len();
+        self.vec = unsafe {
+            Vec::from_raw_parts_in(new_ptr.as_ptr().cast(), len, new_capacity, self.bump())
+        };
         Ok(())
     }
 
@@ -487,15 +570,18 @@ where
     ///
     /// ```
     /// let bump = bumpalo::Bump::new();
+    ///
     /// let mut place = bump.emplace_slice_with_capacity::<u8>(16);
+    /// assert!(place.capacity() >= 16);
+    ///
     /// place.push(1);
     /// place.push(2);
     /// place.shrink_to_fit();
-    /// assert!(place.capacity() <= 2);
+    /// assert_eq!(place.capacity(), 2);
     /// ```
     #[inline]
     pub fn shrink_to_fit(&mut self) {
-        self.shrink(self.len);
+        self.shrink(self.vec.len());
     }
 
     /// Try to shrink this place's capacity to exactly its length.
@@ -509,53 +595,20 @@ where
     /// ```
     /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
+    ///
     /// let mut place = bump.emplace_slice_with_capacity::<u8>(16);
+    /// assert!(place.capacity() >= 16);
+    ///
     /// place.push(1);
     /// place.try_shrink_to_fit()?;
-    /// assert!(place.capacity() <= 1);
+    /// assert_eq!(place.capacity(), 1);
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
     /// ```
     #[inline]
     pub fn try_shrink_to_fit(&mut self) -> Result<(), AllocError> {
-        self.try_shrink(self.len)
-    }
-
-    fn try_grow(&mut self, new_capacity: usize) -> Result<(), AllocError> {
-        if new_capacity <= self.capacity {
-            return Ok(());
-        }
-
-        if mem::size_of::<T>() == 0 {
-            self.capacity = new_capacity;
-            return Ok(());
-        }
-
-        let old_layout = Layout::array::<T>(self.capacity).map_err(|_| AllocError)?;
-        let new_layout = Layout::array::<T>(new_capacity).map_err(|_| AllocError)?;
-
-        let ptr = self.inner.guard.ptr;
-
-        // If another allocation has been made in our `bump` since our buffer
-        // was allocated, then our buffer cannot be grown in place, and must
-        // instead a new buffer must be allocated and the elements moved. When
-        // that happens, we need to update our rewind checkpoint so that
-        // dropping this `EmplaceSlice` frees only our new buffer, and does
-        // *not* free the intervening allocations that prevented the in-place
-        // growth.
-        let new_checkpoint =
-            (!self.bump().is_last_allocation(ptr)).then(|| self.bump().raw_checkpoint());
-
-        let new_ptr = unsafe { self.bump().grow_internal(ptr, old_layout, new_layout)? };
-
-        if let Some(checkpoint) = new_checkpoint {
-            self.inner.guard.checkpoint = checkpoint;
-        }
-        self.inner.guard.ptr = new_ptr;
-        self.inner.ptr = new_ptr.cast();
-        self.capacity = new_capacity;
-        Ok(())
+        self.try_shrink(self.vec.len())
     }
 
     /// Reserve capacity for at least `additional` more elements.
@@ -579,8 +632,7 @@ where
 
     /// Try to reserve capacity for at least `additional` more elements.
     ///
-    /// Attempts to double capacity first; if that fails, falls back to
-    /// reserving exactly the amount needed.
+    /// Delegates to the inner `Vec`'s `try_reserve` implementation.
     ///
     /// ## Errors
     ///
@@ -600,19 +652,7 @@ where
     /// ```
     #[inline]
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        let needed = self.len.checked_add(additional).ok_or(AllocError)?;
-        if needed <= self.capacity {
-            return Ok(());
-        }
-
-        // Try doubling first.
-        let doubled = self.capacity.saturating_mul(2).max(needed);
-        if self.try_grow(doubled).is_ok() {
-            return Ok(());
-        }
-
-        // Fall back to exactly what's needed.
-        self.try_grow(needed)
+        self.vec.try_reserve(additional).map_err(|_| AllocError)
     }
 
     /// Reserve capacity for exactly `additional` more elements.
@@ -654,8 +694,9 @@ where
     /// ```
     #[inline]
     pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AllocError> {
-        let needed = self.len.checked_add(additional).ok_or(AllocError)?;
-        self.try_grow(needed)
+        self.vec
+            .try_reserve_exact(additional)
+            .map_err(|_| AllocError)
     }
 
     /// Push an element onto this place, growing if necessary.
@@ -693,16 +734,12 @@ where
     /// ```
     #[inline]
     pub fn try_push(&mut self, element: T) -> Result<(), T> {
-        debug_assert!(self.len <= self.capacity);
-        if self.len == self.capacity {
+        if self.vec.len() == self.vec.capacity() {
             if self.try_reserve(1).is_err() {
                 return Err(element);
             }
         }
-        unsafe {
-            ptr::write(self.base_ptr().add(self.len), element);
-        }
-        self.len += 1;
+        self.vec.push(element);
         Ok(())
     }
 
@@ -760,60 +797,6 @@ where
         Ok(())
     }
 
-    /// Extend this place by copying elements from a slice.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if growing the allocation fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let mut place = bump.emplace_slice::<u8>();
-    /// place.extend_from_slice_copy(&[1, 2, 3]);
-    /// assert_eq!(place.as_slice(), &[1, 2, 3]);
-    /// ```
-    #[inline]
-    pub fn extend_from_slice_copy(&mut self, src: &[T])
-    where
-        T: Copy,
-    {
-        self.try_extend_from_slice_copy(src)
-            .unwrap_or_else(|_| oom())
-    }
-
-    /// Try to extend this place by copying elements from a slice.
-    ///
-    /// ## Errors
-    ///
-    /// Returns an error if growing the allocation fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// # fn foo() -> Result<(), std::alloc::AllocError> {
-    /// let bump = bumpalo::Bump::new();
-    /// let mut place = bump.emplace_slice::<u8>();
-    /// place.try_extend_from_slice_copy(&[1, 2, 3])?;
-    /// assert_eq!(place.as_slice(), &[1, 2, 3]);
-    /// # Ok(())
-    /// # }
-    /// # foo().unwrap();
-    /// ```
-    #[inline]
-    pub fn try_extend_from_slice_copy(&mut self, src: &[T]) -> Result<(), AllocError>
-    where
-        T: Copy,
-    {
-        self.try_reserve_exact(src.len())?;
-        unsafe {
-            ptr::copy_nonoverlapping(src.as_ptr(), self.base_ptr().add(self.len), src.len());
-        }
-        self.len += src.len();
-        Ok(())
-    }
-
     /// Extend this place by cloning elements from a slice.
     ///
     /// ## Panics
@@ -825,16 +808,15 @@ where
     /// ```
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
-    /// place.extend_from_slice_clone(&[1, 2, 3]);
+    /// place.extend_from_slice(&[1, 2, 3]);
     /// assert_eq!(place.as_slice(), &[1, 2, 3]);
     /// ```
     #[inline]
-    pub fn extend_from_slice_clone(&mut self, src: &[T])
+    pub fn extend_from_slice(&mut self, src: &[T])
     where
         T: Clone,
     {
-        self.try_extend_from_slice_clone(src)
-            .unwrap_or_else(|_| oom())
+        self.try_extend_from_slice(src).unwrap_or_else(|_| oom())
     }
 
     /// Try to extend this place by cloning elements from a slice.
@@ -849,24 +831,19 @@ where
     /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_slice::<u8>();
-    /// place.try_extend_from_slice_clone(&[1, 2, 3])?;
+    /// place.try_extend_from_slice(&[1, 2, 3])?;
     /// assert_eq!(place.as_slice(), &[1, 2, 3]);
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_extend_from_slice_clone(&mut self, src: &[T]) -> Result<(), AllocError>
+    pub fn try_extend_from_slice(&mut self, src: &[T]) -> Result<(), AllocError>
     where
         T: Clone,
     {
         self.try_reserve_exact(src.len())?;
-        for val in src.iter().cloned() {
-            unsafe {
-                ptr::write(self.base_ptr().add(self.len), val);
-            }
-            self.len += 1;
-        }
+        self.vec.extend_from_slice(src);
         Ok(())
     }
 
@@ -882,12 +859,15 @@ where
     /// let bump = bumpalo::Bump::new();
     /// let place = bump.emplace_slice::<u8>();
     /// let s = place.write_iter(0..5);
-    /// assert_eq!(s, &[0, 1, 2, 3, 4]);
+    /// assert_eq!(&*s, &[0, 1, 2, 3, 4]);
     /// ```
     #[inline]
-    pub fn write_iter(mut self, iter: impl IntoIterator<Item = T>) -> &'a mut [T] {
+    pub fn write_iter(
+        mut self,
+        iter: impl IntoIterator<Item = T>,
+    ) -> Box<[T], &'a Bump<MIN_ALIGN, A>> {
         self.extend(iter);
-        self.into_mut_slice()
+        self.finish()
     }
 
     /// Try to consume an iterator, push all elements, shrink to fit, and
@@ -904,7 +884,7 @@ where
     /// let bump = bumpalo::Bump::new();
     /// let place = bump.emplace_slice::<u8>();
     /// let s = place.try_write_iter(0..5)?;
-    /// assert_eq!(s, &[0, 1, 2, 3, 4]);
+    /// assert_eq!(&*s, &[0, 1, 2, 3, 4]);
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
@@ -913,63 +893,9 @@ where
     pub fn try_write_iter(
         mut self,
         iter: impl IntoIterator<Item = T>,
-    ) -> Result<&'a mut [T], AllocError> {
+    ) -> Result<Box<[T], &'a Bump<MIN_ALIGN, A>>, AllocError> {
         self.try_extend(iter)?;
-        Ok(self.into_mut_slice())
-    }
-
-    /// Copy a slice into this place, growing if necessary, and finalize.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if growing the allocation fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let data = [1u8, 2, 3, 4];
-    /// let s = bump.emplace_slice_with_capacity(data.len()).copy_slice(&data);
-    /// assert_eq!(s, &[1, 2, 3, 4]);
-    /// ```
-    #[inline]
-    pub fn copy_slice(self, from: &[T]) -> &'a mut [T]
-    where
-        T: Copy,
-    {
-        self.try_copy_slice(from).unwrap_or_else(|_| oom())
-    }
-
-    /// Try to copy a slice into this place, growing if necessary, and
-    /// finalize.
-    ///
-    /// ## Errors
-    ///
-    /// Returns an error if growing the allocation fails.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// # fn foo() -> Result<(), std::alloc::AllocError> {
-    /// let bump = bumpalo::Bump::new();
-    /// let data = [1u8, 2, 3];
-    /// let s = bump.emplace_slice_with_capacity(data.len()).try_copy_slice(&data)?;
-    /// assert_eq!(s, &[1, 2, 3]);
-    /// # Ok(())
-    /// # }
-    /// # foo().unwrap();
-    /// ```
-    #[inline]
-    pub fn try_copy_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocError>
-    where
-        T: Copy,
-    {
-        self.try_grow(from.len())?;
-        unsafe {
-            ptr::copy_nonoverlapping(from.as_ptr(), self.base_ptr(), from.len());
-        }
-        self.len = from.len();
-        Ok(self.into_mut_slice())
+        Ok(self.finish())
     }
 
     /// Clone a slice into this place, growing if necessary, and finalize.
@@ -984,10 +910,10 @@ where
     /// let bump = bumpalo::Bump::new();
     /// let data = [1u8, 2, 3];
     /// let s = bump.emplace_slice_with_capacity(data.len()).clone_slice(&data);
-    /// assert_eq!(s, &[1, 2, 3]);
+    /// assert_eq!(&*s, &[1, 2, 3]);
     /// ```
     #[inline]
-    pub fn clone_slice(self, from: &[T]) -> &'a mut [T]
+    pub fn clone_slice(self, from: &[T]) -> Box<[T], &'a Bump<MIN_ALIGN, A>>
     where
         T: Clone,
     {
@@ -1008,24 +934,22 @@ where
     /// let bump = bumpalo::Bump::new();
     /// let data = [1u8, 2, 3];
     /// let s = bump.emplace_slice_with_capacity(data.len()).try_clone_slice(&data)?;
-    /// assert_eq!(s, &[1, 2, 3]);
+    /// assert_eq!(&*s, &[1, 2, 3]);
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_clone_slice(mut self, from: &[T]) -> Result<&'a mut [T], AllocError>
+    pub fn try_clone_slice(
+        mut self,
+        from: &[T],
+    ) -> Result<Box<[T], &'a Bump<MIN_ALIGN, A>>, AllocError>
     where
         T: Clone,
     {
-        self.try_grow(from.len())?;
-        for (i, val) in from.iter().cloned().enumerate() {
-            unsafe {
-                ptr::write(self.base_ptr().add(i), val);
-            }
-        }
-        self.len = from.len();
-        Ok(self.into_mut_slice())
+        self.try_reserve_exact(from.len())?;
+        self.vec.extend_from_slice(from);
+        Ok(self.finish())
     }
 }
 
@@ -1034,26 +958,41 @@ where
 /// Created by [`Bump::emplace_str`], [`Bump::emplace_str_with_capacity`], or
 /// their `try_*` variants.
 ///
+/// Implements [`core::fmt::Write`] so you can [`write!`][core::fmt::write] and
+/// [`writeln!`][core::fmt::writeln] into it.
+///
 /// ## Example
 ///
 /// ```
+/// use core::fmt::Write;
+///
 /// let bump = bumpalo::Bump::new();
+///
 /// let mut place = bump.emplace_str();
-/// place.push_str("hello, ");
-/// place.push_str("world!");
-/// let s = place.into_str();
-/// assert_eq!(s, "hello, world!");
+///
+/// let who = "world";
+/// write!(&mut place, "hello, {who}!")?;
+///
+/// let s = place.finish();
+/// assert_eq!(&*s, "hello, world!");
+/// # Ok::<_, core::fmt::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct EmplaceStr<'a, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
+    // TODO: When the MSRV's `String` is parameterized over an allocator,
+    // replace this with an inner `String<&Bump>`.
     inner: EmplaceSlice<'a, u8, MIN_ALIGN, A>,
 }
 
 impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
-    pub(crate) unsafe fn new(inner: EmplaceSlice<'a, u8, MIN_ALIGN, A>) -> Self {
-        Self { inner }
+    pub(crate) fn new(bump: &'a Bump<MIN_ALIGN, A>, capacity: usize) -> Result<Self, AllocError> {
+        Ok(Self {
+            inner: EmplaceSlice::new(bump, capacity)?,
+        })
     }
+}
 
+impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// Get the number of bytes written into this place thus far.
     ///
     /// ## Example
@@ -1141,8 +1080,12 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     ///
     /// ```
     /// let bump = bumpalo::Bump::new();
+    ///
     /// let mut place = bump.emplace_str();
+    ///
     /// place.push_str("hello");
+    /// assert_eq!(place.as_str(), "hello");
+    ///
     /// place.push_str(" world");
     /// assert_eq!(place.as_str(), "hello world");
     /// ```
@@ -1162,19 +1105,24 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// ```
     /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
+    ///
     /// let mut place = bump.emplace_str();
+    ///
     /// place.try_push_str("hello")?;
     /// assert_eq!(place.as_str(), "hello");
+    ///
+    /// place.try_push_str(" world")?;
+    /// assert_eq!(place.as_str(), "hello world");
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
     /// ```
     #[inline]
     pub fn try_push_str(&mut self, s: &str) -> Result<(), AllocError> {
-        self.inner.try_extend_from_slice_copy(s.as_bytes())
+        self.inner.try_extend_from_slice(s.as_bytes())
     }
 
-    /// Append a character to this place (encoded as UTF-8).
+    /// Append a character to this place.
     ///
     /// ## Panics
     ///
@@ -1194,7 +1142,7 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
         self.try_push(c).unwrap_or_else(|_| oom())
     }
 
-    /// Try to append a character to this place (encoded as UTF-8).
+    /// Try to append a character to this place.
     ///
     /// ## Errors
     ///
@@ -1231,12 +1179,12 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// ```
     /// let bump = bumpalo::Bump::new();
     /// let s = bump.emplace_str_with_capacity(5).write_str("hello");
-    /// assert_eq!(s, "hello");
+    /// assert_eq!(&*s, "hello");
     /// ```
     #[inline]
-    pub fn write_str(mut self, s: &str) -> &'a mut str {
+    pub fn write_str(mut self, s: &str) -> Box<str, &'a Bump<MIN_ALIGN, A>> {
         self.push_str(s);
-        self.into_str_mut()
+        self.finish()
     }
 
     /// Try to write a string into this place and finalize.
@@ -1251,18 +1199,22 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// # fn foo() -> Result<(), std::alloc::AllocError> {
     /// let bump = bumpalo::Bump::new();
     /// let s = bump.emplace_str_with_capacity(5).try_write_str("hello")?;
-    /// assert_eq!(s, "hello");
+    /// assert_eq!(&*s, "hello");
     /// # Ok(())
     /// # }
     /// # foo().unwrap();
     /// ```
     #[inline]
-    pub fn try_write_str(mut self, s: &str) -> Result<&'a mut str, AllocError> {
+    pub fn try_write_str(
+        mut self,
+        s: &str,
+    ) -> Result<Box<str, &'a Bump<MIN_ALIGN, A>>, AllocError> {
         self.try_push_str(s)?;
-        Ok(self.into_str_mut())
+        Ok(self.finish())
     }
 
-    /// Finalize this place, returning the initialized portion as `&str`.
+    /// Finalize this place, returning the initialized portion as a [`Box<str,
+    /// &Bump>`][Box].
     ///
     /// The allocation is shrunk to fit.
     ///
@@ -1272,36 +1224,19 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_str();
     /// place.push_str("hello");
-    /// let s: &str = place.into_str();
-    /// assert_eq!(s, "hello");
+    /// let s = place.finish();
+    /// assert_eq!(&*s, "hello");
     /// ```
     #[inline]
-    pub fn into_str(self) -> &'a str {
-        self.into_str_mut()
-    }
-
-    /// Finalize this place, returning the initialized portion as `&mut str`.
-    ///
-    /// The allocation is shrunk to fit.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::new();
-    /// let mut place = bump.emplace_str();
-    /// place.push_str("hello");
-    /// let s: &mut str = place.into_str_mut();
-    /// s.make_ascii_uppercase();
-    /// assert_eq!(s, "HELLO");
-    /// ```
-    #[inline]
-    pub fn into_str_mut(self) -> &'a mut str {
-        let slice = self.inner.into_mut_slice();
-        unsafe { str::from_utf8_unchecked_mut(slice) }
+    pub fn finish(self) -> Box<str, &'a Bump<MIN_ALIGN, A>> {
+        let slice = self.inner.finish();
+        let (ptr, bump) = Box::into_raw_with_allocator(slice);
+        unsafe { Box::from_raw_in(ptr as *mut str, bump) }
     }
 }
 
 impl<const MIN_ALIGN: usize, A: Allocator> fmt::Write for EmplaceStr<'_, MIN_ALIGN, A> {
+    #[inline]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.try_push_str(s).map_err(|_| fmt::Error)
     }

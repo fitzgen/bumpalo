@@ -8,8 +8,10 @@ use std::mem;
 use std::ptr::NonNull;
 
 fn emplace_slice_fill_copy<T: Copy>(bump: &Bump, len: usize, value: T) -> &mut [T] {
-    bump.emplace_slice_with_capacity(len)
-        .write_iter(std::iter::repeat(value).take(len))
+    std::boxed::Box::leak(
+        bump.emplace_slice_with_capacity(len)
+            .write_iter(std::iter::repeat(value).take(len)),
+    )
 }
 
 fn try_emplace_slice_fill_copy<T: Copy>(
@@ -18,7 +20,7 @@ fn try_emplace_slice_fill_copy<T: Copy>(
     value: T,
 ) -> Result<&mut [T], std::alloc::AllocError> {
     bump.try_emplace_slice_with_capacity(len)
-        .map(|place| place.write_iter(std::iter::repeat(value).take(len)))
+        .map(|place| std::boxed::Box::leak(place.write_iter(std::iter::repeat(value).take(len))))
 }
 
 const MAX_ALLOCATOR_OPS: usize = 64;
@@ -169,7 +171,7 @@ fn can_allocate_big_values() -> CheckResult<Vec<BigValue>> {
         }
 
         for (val, alloc) in values.iter().zip(alloced.into_iter()) {
-            assert_eq!(val, alloc);
+            assert_eq!(val, &*alloc);
         }
         Ok(())
     })
@@ -182,7 +184,7 @@ fn big_allocations_never_overlap() -> CheckResult<Vec<BigValue>> {
         let mut alloced = vec![];
 
         for v in values.iter().copied() {
-            let a = bump.emplace().write(v);
+            let a = std::boxed::Box::leak(bump.emplace().write(v));
             let start = a as *const _ as usize;
             let end = unsafe { (a as *const BigValue).offset(1) as usize };
             let range = (start, end);
@@ -205,12 +207,16 @@ fn can_allocate_heterogeneous_things_and_they_dont_overlap() -> CheckResult<Vec<
 
         for t in things.iter().copied() {
             let r = match t {
-                Elems::OneT(a) => range(bump.emplace().write(a)),
-                Elems::TwoT(a, b) => range(bump.emplace().write([a, b])),
-                Elems::FourT(a, b, c, d) => range(bump.emplace().write([a, b, c, d])),
-                Elems::OneU(a) => range(bump.emplace().write(a)),
-                Elems::TwoU(a, b) => range(bump.emplace().write([a, b])),
-                Elems::FourU(a, b, c, d) => range(bump.emplace().write([a, b, c, d])),
+                Elems::OneT(a) => range(std::boxed::Box::leak(bump.emplace().write(a))),
+                Elems::TwoT(a, b) => range(std::boxed::Box::leak(bump.emplace().write([a, b]))),
+                Elems::FourT(a, b, c, d) => {
+                    range(std::boxed::Box::leak(bump.emplace().write([a, b, c, d])))
+                }
+                Elems::OneU(a) => range(std::boxed::Box::leak(bump.emplace().write(a))),
+                Elems::TwoU(a, b) => range(std::boxed::Box::leak(bump.emplace().write([a, b]))),
+                Elems::FourU(a, b, c, d) => {
+                    range(std::boxed::Box::leak(bump.emplace().write([a, b, c, d])))
+                }
             };
 
             for s in &ranges {
@@ -284,7 +290,7 @@ fn alloc_strs() -> CheckResult<Vec<String>> {
         let b = Bump::new();
         let allocated: Vec<&str> = strings
             .iter()
-            .map(|s| b.emplace_str().write_str(s) as &_)
+            .map(|s| &*std::boxed::Box::leak(b.emplace_str().write_str(s)))
             .collect();
         for (expected, actual) in strings.iter().zip(allocated) {
             assert_eq!(expected, actual);
@@ -300,7 +306,7 @@ fn all_allocations_in_a_chunk() -> CheckResult<Vec<BigValue>> {
         let allocated: Vec<&BigValue> = values
             .iter()
             .copied()
-            .map(|val| b.emplace().write(val) as &_)
+            .map(|val| &*std::boxed::Box::leak(b.emplace().write(val)))
             .collect();
         let chunks: Vec<(*mut u8, usize)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         for alloc in allocated.into_iter() {
@@ -319,7 +325,7 @@ fn chunks_and_raw_chunks_are_same() -> CheckResult<Vec<BigValue>> {
     check().run(|values: &Vec<BigValue>| -> Result<(), String> {
         let mut b = Bump::new();
         for val in values.iter().copied() {
-            b.emplace().write(val);
+            std::boxed::Box::leak(b.emplace().write(val));
         }
         let raw_chunks: Vec<(_, _)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         let chunks: Vec<&[_]> = b.iter_allocated_chunks().collect();
