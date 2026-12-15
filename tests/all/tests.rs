@@ -5,7 +5,6 @@ use std::alloc::Layout;
 use std::fmt::Debug;
 use std::mem;
 use std::ptr::NonNull;
-use std::usize;
 
 #[test]
 fn can_iterate_over_allocated_things() {

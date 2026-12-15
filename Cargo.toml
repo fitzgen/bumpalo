@@ -39,7 +39,7 @@ harness = false
 
 [dev-dependencies]
 mutatis = { version = "0.5.3", features = ["check", "derive"] }
-criterion = "0.3.6"
+criterion = { version = "0.3.6", features = ["html_reports"] }
 rand = "0.8.5"
 
 # Make sure that criterion pulls in a rayon that supports our MSRV.

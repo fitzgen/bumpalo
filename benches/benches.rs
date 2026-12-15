@@ -3,10 +3,22 @@ use criterion::*;
 use std::fmt::Write as _;
 
 #[derive(Default)]
-struct Small(u8);
+struct Small(
+    #[expect(
+        dead_code,
+        reason = "benchmark payload field is intentionally only used for its size"
+    )]
+    u8,
+);
 
 #[derive(Default)]
-struct Big([usize; 32]);
+struct Big(
+    #[expect(
+        dead_code,
+        reason = "benchmark payload field is intentionally only used for its size"
+    )]
+    [usize; 32],
+);
 
 fn alloc<T: Default>(n: usize) {
     let arena = BumpBuilder::new()

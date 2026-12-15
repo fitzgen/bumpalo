@@ -701,6 +701,6 @@ fn emplace_slice_rewinds_on_panic() {
 fn emplace_slice_capacity_overflow() {
     let b = Bump::new();
 
-    b.emplace_slice_with_capacity::<u64>(usize::max_value())
+    b.emplace_slice_with_capacity::<u64>(usize::MAX)
         .write_iter(std::iter::repeat(0u64));
 }
