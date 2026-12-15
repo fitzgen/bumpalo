@@ -1,3 +1,5 @@
+#![cfg(feature = "emplace")]
+
 use bumpalo::{AllocOrInitError, Bump};
 
 // These tests exercise large values whose initialization must not overflow the stack in release

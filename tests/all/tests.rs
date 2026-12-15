@@ -1,11 +1,12 @@
+#![cfg(feature = "emplace")]
+
 extern crate alloc;
 
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use std::alloc::Layout;
 use std::fmt::Debug;
 use std::mem;
 use std::ptr::NonNull;
-use std::usize;
 
 #[test]
 fn can_iterate_over_allocated_things() {
@@ -21,7 +22,7 @@ fn can_iterate_over_allocated_things() {
     let mut last = None;
 
     for i in 0..MAX {
-        let this = bump.emplace().write(i);
+        let this = std::boxed::Box::leak(bump.emplace().write(i));
         assert_eq!(*this, i);
         let this = this as *const _ as usize;
 
@@ -71,7 +72,7 @@ fn can_iterate_over_allocated_things() {
 #[should_panic(expected = "out of memory")]
 fn oom_instead_of_bump_pointer_overflow() {
     let bump = Bump::new();
-    let x = bump.emplace().write(0_u8);
+    let x = std::boxed::Box::leak(bump.emplace().write(0_u8));
     let p = x as *mut u8 as usize;
 
     // Prevent bump from allocating a new chunk.
@@ -121,9 +122,9 @@ fn alloc_slice_copy() {
     let b = Bump::new();
 
     let src: &[u16] = &[0xFEED, 0xFACE, 0xA7, 0xCAFE];
-    let dst = b.emplace_slice().copy_slice(src);
+    let dst = b.emplace_slice().clone_slice(src);
 
-    assert_eq!(src, dst);
+    assert_eq!(src, &*dst);
 }
 
 #[test]
@@ -133,7 +134,7 @@ fn alloc_slice_clone() {
     let src = vec![vec![0], vec![1, 2], vec![3, 4, 5], vec![6, 7, 8, 9]];
     let dst = b.emplace_slice().clone_slice(&src);
 
-    assert_eq!(src, dst);
+    assert_eq!(src, &*dst);
 }
 
 #[test]
@@ -149,10 +150,10 @@ where
     I: Clone + Iterator<Item = T> + DoubleEndedIterator,
 {
     for &initial_size in &[0, 1, 8, 11, 0x1000, 0x12345] {
-        let mut b = BumpBuilder::new().capacity(initial_size).build();
+        let mut b = Bump::builder().capacity(initial_size).build();
 
         for v in iter.clone() {
-            b.emplace().write(v);
+            std::boxed::Box::leak(b.emplace().write(v));
         }
 
         let mut pushed_values = b.iter_allocated_chunks().flat_map(|c| {
@@ -189,7 +190,7 @@ fn test_reset() {
     let mut b = Bump::new();
 
     for i in 0u64..10_000 {
-        b.emplace().write(i);
+        std::boxed::Box::leak(b.emplace().write(i));
     }
 
     assert!(b.iter_allocated_chunks().count() > 1);
@@ -200,7 +201,7 @@ fn test_reset() {
     b.reset();
     assert_eq!(
         end - mem::size_of::<u64>(),
-        b.emplace().write(0u64) as *const u64 as usize
+        std::boxed::Box::leak(b.emplace().write(0u64)) as *const u64 as usize
     );
     assert_eq!(b.iter_allocated_chunks().count(), 1);
 }
@@ -208,7 +209,7 @@ fn test_reset() {
 #[test]
 fn test_alignment() {
     for &alignment in &[2, 4, 8, 16, 32, 64] {
-        let b = BumpBuilder::new().capacity(513).build();
+        let b = Bump::builder().capacity(513).build();
         let layout = std::alloc::Layout::from_size_align(alignment, alignment).unwrap();
 
         for _ in 0..1024 {
@@ -220,9 +221,9 @@ fn test_alignment() {
 
 #[test]
 fn test_chunk_capacity() {
-    let b = BumpBuilder::new().capacity(512).build();
+    let b = Bump::builder().capacity(512).build();
     let orig_capacity = b.chunk_capacity();
-    b.emplace().write(true);
+    std::boxed::Box::leak(b.emplace().write(true));
     assert!(b.chunk_capacity() < orig_capacity);
 }
 
@@ -253,7 +254,7 @@ fn test_debug_assert_data_le_bump_ptr_pr_313() {
 
 #[test]
 fn test_debug_assert_ptr_align_pr_313() {
-    let bump = BumpBuilder::new().min_align::<16>().build();
+    let bump = Bump::builder().min_align::<16>().build();
     bump.emplace().write(0u8);
 }
 
@@ -306,9 +307,8 @@ fn emplace_drop_after_intervening_alloc() {
     // Make an intervening allocation.
     let x = bump.emplace().write(0x12345678u64);
 
-    // Drop the emplace without finalizing. The inner `RewindGuard` fires but
-    // its pointer is not the most recent allocation, so it cannot rewind
-    // `bump`.
+    // Drop the emplace without finalizing. Its allocation is not the most
+    // recent allocation, so the bump allocator leaves it in place.
     drop(place);
 
     // The intervening allocation must still be valid.
@@ -332,17 +332,15 @@ fn emplace_drop_after_intervening_realloc() {
     // Create an emplace that reserves space but don't finalize it.
     let place = bump.emplace::<u64>();
 
-    // Grow the earlier allocation. This makes a new allocation in the bump, so
-    // the `RewindGuard`'s pointer is not the last allocation anymore.
+    // Grow the earlier allocation. This makes a new allocation in the bump.
     let layout_big = Layout::from_size_align(64, 8).unwrap();
     let grown = unsafe { alloc.grow(ptr.cast(), layout_small, layout_big) }.unwrap();
     unsafe {
         std::ptr::write_bytes(grown.as_ptr().cast::<u8>().offset(8), 0xBB, 64 - 8);
     }
 
-    // Drop the emplace without finalizing. The inner `RewindGuard` fires but
-    // its pointer is not the most recent allocation, so it cannot rewind
-    // `bump`.
+    // Drop the emplace without finalizing. Its allocation is not the most
+    // recent allocation, so the bump allocator leaves it in place.
     drop(place);
 
     // The grown allocation must still be valid: first 8 bytes are 0xAA, rest
@@ -356,7 +354,7 @@ fn emplace_drop_after_intervening_realloc() {
 
 #[test]
 fn emplace_drop_after_intervening_chunk_alloc() {
-    let mut bump = BumpBuilder::new().capacity(64).build();
+    let mut bump = Bump::builder().capacity(64).build();
 
     let initial_chunks = bump.iter_allocated_chunks().count();
 
@@ -368,14 +366,13 @@ fn emplace_drop_after_intervening_chunk_alloc() {
     let count = 256usize;
     let mut ptrs = vec![];
     for i in 0..count {
-        let r: &mut usize = bump.emplace().write(i);
+        let r: &mut usize = std::boxed::Box::leak(bump.emplace().write(i));
         let p: NonNull<usize> = NonNull::from(r);
         ptrs.push(p);
     }
 
-    // Drop the emplace without finalizing. The inner `RewindGuard` fires but
-    // its pointer is not the most recent allocation, so it cannot rewind
-    // `bump`.
+    // Drop the emplace without finalizing. Its allocation is not the most
+    // recent allocation, so the bump allocator leaves it in place.
     drop(place);
 
     assert!(
@@ -428,35 +425,35 @@ fn reset_to_raw_checkpoint_on_fresh_bump_does_not_race() {
 }
 
 #[test]
-fn emplace_new_chunk_rewinds_to_preserve_chunk_capacity() {
+fn emplace_new_chunk_is_kept_for_reuse() {
     type Big = [u8; 4096];
 
-    let bump = BumpBuilder::new().capacity(64).build();
-    bump.emplace().write(1u8);
+    let bump = Bump::builder().capacity(64).build();
+    std::boxed::Box::leak(bump.emplace().write(1u8));
 
     let bytes_before = bump.allocated_bytes_including_metadata();
     drop(bump.emplace::<Big>());
 
     assert!(bump.chunk_capacity() >= mem::size_of::<Big>());
 
-    bump.emplace().write([0u8; 4096]);
+    std::boxed::Box::leak(bump.emplace().write([0u8; 4096]));
     let delta = bump.allocated_bytes_including_metadata() - bytes_before;
     assert!(delta < 2 * mem::size_of::<Big>());
 }
 
 #[test]
-fn try_emplace_new_chunk_rewinds_to_preserve_chunk_capacity() {
+fn try_emplace_new_chunk_is_kept_for_reuse() {
     type Big = [u8; 4096];
 
-    let bump = BumpBuilder::new().capacity(64).build();
-    bump.emplace().write(1u8);
+    let bump = Bump::builder().capacity(64).build();
+    std::boxed::Box::leak(bump.emplace().write(1u8));
 
     let bytes_before = bump.allocated_bytes_including_metadata();
     drop(bump.try_emplace::<Big>().unwrap());
 
     assert!(bump.chunk_capacity() >= mem::size_of::<Big>());
 
-    bump.emplace().write([0u8; 4096]);
+    std::boxed::Box::leak(bump.emplace().write([0u8; 4096]));
     let delta = bump.allocated_bytes_including_metadata() - bytes_before;
     assert!(delta < 2 * mem::size_of::<Big>());
 }

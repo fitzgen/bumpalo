@@ -25,7 +25,7 @@ where
 type Bumpalo = bumpalo::Bump<{ std::mem::align_of::<usize>() }>;
 impl BumpAllocator for Bumpalo {
     fn with_capacity(cap: usize) -> Self {
-        let b = bumpalo::BumpBuilder::new()
+        let b = bumpalo::Bump::builder()
             .min_align::<{ std::mem::align_of::<usize>() }>()
             .capacity(cap)
             .build();

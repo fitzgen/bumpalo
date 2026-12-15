@@ -11,6 +11,6 @@ const ITERS: usize = 12000;
 /// property-based tests.
 pub fn check() -> Check {
     let mut check = Check::new();
-    check.iters(ITERS).shrink_iters(ITERS);
+    check.iters(ITERS).max_shrink_iters(ITERS);
     check
 }

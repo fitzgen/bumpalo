@@ -1,13 +1,17 @@
+#![cfg(feature = "emplace")]
+
 use crate::check::check;
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::mutators as m;
 use mutatis::Result as MutatisResult;
 use mutatis::{Candidates, Context, DefaultMutate, Generate, Mutate};
 use std::alloc::Layout;
+use std::cell::Cell;
 use std::iter::repeat;
 use std::mem;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 
 const MAX_EMPLACE_OPS: usize = 64;
 const MAX_EMPLACE_EXTEND_LEN: usize = 32;
@@ -186,12 +190,12 @@ fn emplace_slice_operation_corpus() -> Vec<EmplaceSliceProgram> {
 
 #[test]
 fn growing_place_drop_preserves_intervening_allocation() {
-    let bump = BumpBuilder::new().capacity(8192).build();
+    let bump = Bump::builder().capacity(8192).build();
 
     let mut place = bump.emplace_slice_with_capacity::<u8>(1);
     place.push(1);
 
-    let survivor = bump.emplace().write(42_u64);
+    let survivor = std::boxed::Box::leak(bump.emplace().write(42_u64));
     let survivor_range = range_of(survivor as *const u64, 1);
 
     place.reserve_exact(256);
@@ -199,7 +203,7 @@ fn growing_place_drop_preserves_intervening_allocation() {
 
     let replacement = bump
         .emplace_slice_with_capacity(512)
-        .copy_slice(&[0_u8; 512]);
+        .clone_slice(&[0_u8; 512]);
 
     assert!(!ranges_overlap(
         survivor_range,
@@ -228,7 +232,7 @@ fn emplace_single_roundtrip() -> CheckResult<Vec<u64>> {
         let mut ranges = vec![];
 
         for v in values {
-            let r = bump.emplace().write(*v);
+            let r = std::boxed::Box::leak(bump.emplace().write(*v));
             assert_eq!(*r, *v);
             let rng = range_of(r as *const u64, 1);
             assert_eq!(r as *const u64 as usize % mem::align_of::<u64>(), 0);
@@ -246,7 +250,7 @@ fn try_emplace_single_roundtrip() -> CheckResult<Vec<u32>> {
     check().run(|values: &Vec<u32>| -> Result<(), String> {
         let bump = Bump::new();
         for v in values {
-            let r = bump.try_emplace().unwrap().write(*v);
+            let r = std::boxed::Box::leak(bump.try_emplace().unwrap().write(*v));
             assert_eq!(*r, *v);
             assert_eq!(r as *const u32 as usize % mem::align_of::<u32>(), 0);
         }
@@ -305,8 +309,8 @@ fn emplace_slice_operation_sequences() -> CheckResult<EmplaceSliceProgram> {
             }
 
             for (place, model) in places.into_iter().zip(models) {
-                let result = place.into_mut_slice();
-                assert_eq!(result, model.as_slice());
+                let result = place.finish();
+                assert_eq!(&*result, model.as_slice());
             }
             Ok(())
         },
@@ -322,8 +326,8 @@ fn emplace_slice_copy() -> CheckResult<Vec<u8>> {
         for capacity in 0..=(data.len() + 2).min(10) {
             let bump = Bump::new();
             let place = bump.emplace_slice_with_capacity(capacity);
-            let result = place.copy_slice(data.as_slice());
-            assert_eq!(result, data.as_slice());
+            let result = place.clone_slice(data.as_slice());
+            assert_eq!(&*result, data.as_slice());
         }
         Ok(())
     })
@@ -337,7 +341,7 @@ fn emplace_slice_clone() -> CheckResult<Vec<u8>> {
             let bump = Bump::new();
             let place = bump.emplace_slice_with_capacity(capacity);
             let result = place.clone_slice(data.as_slice());
-            assert_eq!(result, data.as_slice());
+            assert_eq!(&*result, data.as_slice());
         }
         Ok(())
     })
@@ -349,7 +353,7 @@ fn emplace_slice_write_iter() -> CheckResult<Vec<u8>> {
         let bump = Bump::new();
         let place = bump.emplace_slice::<u8>();
         let result = place.write_iter(data.iter().copied());
-        assert_eq!(result, data.as_slice());
+        assert_eq!(&*result, data.as_slice());
         Ok(())
     })
 }
@@ -360,7 +364,7 @@ fn emplace_str_roundtrip() -> CheckResult<Vec<String>> {
         let bump = Bump::new();
         for s in strings {
             let r = bump.emplace_str_with_capacity(s.len()).write_str(s);
-            assert_eq!(r, s.as_str());
+            assert_eq!(&*r, s.as_str());
         }
         Ok(())
     })
@@ -374,8 +378,8 @@ fn emplace_str_push_chars() -> CheckResult<String> {
         for c in s.chars() {
             place.push(c);
         }
-        let result = place.into_str();
-        assert_eq!(result, s.as_str());
+        let result = place.finish();
+        assert_eq!(&*result, s.as_str());
         Ok(())
     })
 }
@@ -390,8 +394,8 @@ fn emplace_str_push_strs() -> CheckResult<Vec<String>> {
             place.push_str(part);
             model.push_str(part);
         }
-        let result = place.into_str();
-        assert_eq!(result, model.as_str());
+        let result = place.finish();
+        assert_eq!(&*result, model.as_str());
         Ok(())
     })
 }
@@ -413,20 +417,22 @@ fn heterogeneous_emplace_no_overlap() -> CheckResult<Vec<NoOverlapOp>> {
         for (i, op) in ops.iter().enumerate() {
             let range = match op {
                 NoOverlapOp::EmplaceU32 => {
-                    let r = bump.emplace().write(i as u32);
+                    let r = std::boxed::Box::leak(bump.emplace().write(i as u32));
                     range_of(r as *const u32, 1)
                 }
                 NoOverlapOp::EmplaceU64 => {
-                    let r = bump.emplace().write(i as u64);
+                    let r = std::boxed::Box::leak(bump.emplace().write(i as u64));
                     range_of(r as *const u64, 1)
                 }
                 NoOverlapOp::EmplaceSliceWithCapacity => {
                     let data = [i as u8; 4];
-                    let r = bump.emplace_slice_with_capacity(4).copy_slice(&data);
+                    let r = std::boxed::Box::leak(
+                        bump.emplace_slice_with_capacity(4).clone_slice(&data),
+                    );
                     range_of(r.as_ptr(), r.len())
                 }
                 NoOverlapOp::EmplaceStr => {
-                    let s = bump.emplace_str().write_str("hi");
+                    let s = std::boxed::Box::leak(bump.emplace_str().write_str("hi"));
                     range_of(s.as_ptr(), s.len())
                 }
             };
@@ -447,7 +453,7 @@ fn heterogeneous_emplace_no_overlap() -> CheckResult<Vec<NoOverlapOp>> {
 }
 
 #[test]
-fn emplace_rewind_on_drop() -> CheckResult<Vec<u64>> {
+fn emplace_deallocates_on_drop() -> CheckResult<Vec<u64>> {
     check().run(|values: &Vec<u64>| -> Result<(), String> {
         let bump = Bump::new();
         for v in values {
@@ -458,9 +464,8 @@ fn emplace_rewind_on_drop() -> CheckResult<Vec<u64>> {
             }
             let capacity_after = bump.chunk_capacity();
 
-            // If the emplace stayed in the same chunk, capacity should be fully
-            // restored. If it triggered a new chunk, capacity_after will be the
-            // full new-chunk size which is still >= capacity_before.
+            // Dropping the box should leave the allocation reusable when it is
+            // the bump's most recent allocation.
             assert!(
                 capacity_before <= capacity_after,
                 "capacity should be at least restored on drop: before={}, after={}",
@@ -468,8 +473,8 @@ fn emplace_rewind_on_drop() -> CheckResult<Vec<u64>> {
                 capacity_after
             );
 
-            // Verify we can still allocate correctly after the rewind.
-            let r = bump.emplace().write(*v);
+            // Verify we can still allocate correctly after deallocation.
+            let r = std::boxed::Box::leak(bump.emplace().write(*v));
             assert_eq!(*r, *v);
         }
         Ok(())
@@ -477,7 +482,7 @@ fn emplace_rewind_on_drop() -> CheckResult<Vec<u64>> {
 }
 
 #[test]
-fn emplace_slice_rewind_on_drop() -> CheckResult<Vec<u8>> {
+fn emplace_slice_deallocates_on_drop() -> CheckResult<Vec<u8>> {
     check().run(|lens: &Vec<u8>| -> Result<(), String> {
         let bump = Bump::new();
         for len in lens {
@@ -493,7 +498,7 @@ fn emplace_slice_rewind_on_drop() -> CheckResult<Vec<u8>> {
             let capacity_after = bump.chunk_capacity();
             assert!(
                 capacity_before <= capacity_after,
-                "capacity should be reclaimed on drop: before={}, after={}",
+                "capacity should remain reusable on drop: before={}, after={}",
                 capacity_before,
                 capacity_after
             );
@@ -507,9 +512,9 @@ fn alignment_single_values() -> CheckResult<Vec<u64>> {
     check().run(|values: &Vec<u64>| -> Result<(), String> {
         macro_rules! test_align {
             ($align:literal) => {{
-                let bump = BumpBuilder::new().min_align::<$align>().build();
+                let bump = Bump::builder().min_align::<$align>().build();
                 for v in values {
-                    let r = bump.emplace().write(*v);
+                    let r = std::boxed::Box::leak(bump.emplace().write(*v));
                     let ptr = r as *const u64 as usize;
                     assert_eq!(ptr % mem::align_of::<u64>(), 0);
                     assert_eq!(ptr % $align, 0);
@@ -531,15 +536,15 @@ fn alignment_slices() -> CheckResult<Vec<Vec<u32>>> {
     check().run(|data: &Vec<Vec<u32>>| -> Result<(), String> {
         macro_rules! test_align {
             ($align:literal) => {{
-                let bump = BumpBuilder::new().min_align::<$align>().build();
+                let bump = Bump::builder().min_align::<$align>().build();
                 for slice in data {
                     let r = bump
                         .emplace_slice_with_capacity(slice.len())
-                        .copy_slice(slice);
+                        .clone_slice(slice);
                     let ptr = r.as_ptr() as usize;
                     assert_eq!(ptr % mem::align_of::<u32>(), 0);
                     assert_eq!(ptr % $align, 0);
-                    assert_eq!(r, slice.as_slice());
+                    assert_eq!(&*r, slice.as_slice());
                 }
             }};
         }
@@ -563,8 +568,8 @@ fn allocation_limits_respected() -> CheckResult<Vec<Vec<u8>>> {
             let slice = &slice[..slice.len().min(64)];
             match bump.try_emplace_slice_with_capacity::<u8>(slice.len()) {
                 Ok(place) => {
-                    match place.try_copy_slice(slice) {
-                        Ok(r) => assert_eq!(r, slice),
+                    match place.try_clone_slice(slice) {
+                        Ok(r) => assert_eq!(&*r, slice),
                         Err(_) => {} // allocation limit hit during copy
                     }
                 }
@@ -576,73 +581,55 @@ fn allocation_limits_respected() -> CheckResult<Vec<Vec<u8>>> {
 }
 
 #[test]
-fn extend_from_slice_copy() -> CheckResult<(Vec<u8>, Vec<u8>)> {
+fn extend_from_slice() -> CheckResult<(Vec<u8>, Vec<u8>)> {
     check().run(|input: &(Vec<u8>, Vec<u8>)| -> Result<(), String> {
         let (data1, data2) = input;
         let bump = Bump::new();
         let mut place = bump.emplace_slice_with_capacity::<u8>(data1.len());
-        place.extend_from_slice_copy(data1);
+        place.extend_from_slice(data1);
         assert_eq!(place.as_slice(), data1.as_slice());
 
-        place.extend_from_slice_copy(data2);
+        place.extend_from_slice(data2);
         assert_eq!(place.len(), data1.len() + data2.len());
         assert_eq!(&place.as_slice()[..data1.len()], data1.as_slice());
         assert_eq!(&place.as_slice()[data1.len()..], data2.as_slice());
-        let _ = place.into_mut_slice();
+        let _ = place.finish();
         Ok(())
     })
 }
 
 #[test]
-fn extend_from_slice_clone() -> CheckResult<(Vec<u8>, Vec<u8>)> {
-    check().run(|input: &(Vec<u8>, Vec<u8>)| -> Result<(), String> {
-        let (data1, data2) = input;
-        let bump = Bump::new();
-        let mut place = bump.emplace_slice_with_capacity::<u8>(data1.len());
-        place.extend_from_slice_clone(data1);
-        assert_eq!(place.as_slice(), data1.as_slice());
-
-        place.extend_from_slice_clone(data2);
-        assert_eq!(place.len(), data1.len() + data2.len());
-        assert_eq!(&place.as_slice()[..data1.len()], data1.as_slice());
-        assert_eq!(&place.as_slice()[data1.len()..], data2.as_slice());
-        let _ = place.into_mut_slice();
-        Ok(())
-    })
-}
-
-#[test]
-fn issue_330_emplace_slice_copy_grows() {
+fn issue_330_emplace_slice_clone_copyable_grows() {
     for &(capacity, len) in &[(1, 2), (1, 10), (4, 6), (4, 8), (4, 100), (16, 17)] {
         let bump = Bump::new();
         let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
         let place = bump.emplace_slice_with_capacity::<u8>(capacity);
-        let result = place.copy_slice(&data);
-        assert_eq!(result, data.as_slice());
+        let result = place.clone_slice(&data);
+        assert_eq!(&*result, data.as_slice());
     }
 
     // The default capacity (from `emplace_slice`) is smaller than the data.
     let bump = Bump::new();
     let data: Vec<u8> = (0..64).collect();
-    let result = bump.emplace_slice::<u8>().copy_slice(&data);
-    assert_eq!(result, data.as_slice());
+    let result = bump.emplace_slice::<u8>().clone_slice(&data);
+    assert_eq!(&*result, data.as_slice());
 }
 
 #[test]
-fn issue_330_emplace_slice_clone_grows() {
+fn issue_330_emplace_slice_clone_only_grows() {
     for &(capacity, len) in &[(1, 2), (1, 10), (4, 6), (4, 8), (4, 100), (16, 17)] {
         let bump = Bump::new();
         let data: Vec<String> = (0..len).map(|i| i.to_string()).collect();
         let place = bump.emplace_slice_with_capacity::<String>(capacity);
         let result = place.clone_slice(&data);
-        assert_eq!(result, data.as_slice());
+        assert_eq!(&*result, data.as_slice());
     }
 
     // The default capacity (from `emplace_slice`) is smaller than the data.
     let bump = Bump::new();
     let data: Vec<String> = (0..64).map(|i| i.to_string()).collect();
     let result = bump.emplace_slice::<String>().clone_slice(&data);
-    assert_eq!(result, data.as_slice());
+    assert_eq!(&*result, data.as_slice());
 }
 
 #[test]
@@ -654,7 +641,7 @@ fn zero_length_slice_allocations_do_not_consume_space() {
 
     struct MyZeroSizedType;
 
-    b.emplace_slice_with_capacity::<u64>(0).copy_slice(&[]);
+    b.emplace_slice_with_capacity::<u64>(0).clone_slice(&[]);
     b.emplace_slice_with_capacity::<String>(0).clone_slice(&[]);
     b.emplace_slice_with_capacity::<String>(0);
     b.emplace_slice_with_capacity(0)
@@ -663,7 +650,7 @@ fn zero_length_slice_allocations_do_not_consume_space() {
         .write_iter(repeat("hello".to_string()).take(0));
     b.emplace_slice_with_capacity(0)
         .write_iter(std::iter::repeat_with(String::default).take(0));
-    b.emplace().write(MyZeroSizedType);
+    std::boxed::Box::leak(b.emplace().write(MyZeroSizedType));
     let ptr2 = b
         .emplace_slice_with_capacity(0)
         .write_iter(repeat(42u64).take(0));
@@ -677,7 +664,7 @@ fn zero_length_slice_allocations_do_not_consume_space() {
 }
 
 #[test]
-fn emplace_slice_rewinds_on_panic() {
+fn emplace_slice_deallocates_on_panic() {
     let b = Bump::new();
     let _prefix = b.emplace().write([1u8; 17]);
     let allocated_before = b.allocated_bytes();
@@ -697,10 +684,72 @@ fn emplace_slice_rewinds_on_panic() {
 }
 
 #[test]
+fn emplace_slice_drops_initialized_elements() {
+    struct DropCounter(Rc<Cell<usize>>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let drops = Rc::new(Cell::new(0));
+    let bump = Bump::new();
+    {
+        let mut place = bump.emplace_slice_with_capacity::<DropCounter>(3);
+        for _ in 0..3 {
+            place.push(DropCounter(drops.clone()));
+        }
+    }
+    assert_eq!(drops.get(), 3);
+
+    drops.set(0);
+    let boxed = bump
+        .emplace_slice_with_capacity::<DropCounter>(3)
+        .write_iter((0..3).map(|_| DropCounter(drops.clone())));
+    drop(boxed);
+    assert_eq!(drops.get(), 3);
+}
+
+#[test]
+fn emplace_slice_drop_panic_drops_elements() {
+    struct PanicOnDrop {
+        drops: Rc<Cell<usize>>,
+        panic: bool,
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+            if self.panic {
+                panic!("drop panic");
+            }
+        }
+    }
+
+    let drops = Rc::new(Cell::new(0));
+    let bump = Bump::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut place = bump.emplace_slice_with_capacity::<PanicOnDrop>(2);
+        place.push(PanicOnDrop {
+            drops: drops.clone(),
+            panic: true,
+        });
+        place.push(PanicOnDrop {
+            drops: drops.clone(),
+            panic: false,
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(drops.get(), 2);
+}
+
+#[test]
 #[should_panic(expected = "out of memory")]
 fn emplace_slice_capacity_overflow() {
     let b = Bump::new();
 
-    b.emplace_slice_with_capacity::<u64>(usize::max_value())
+    b.emplace_slice_with_capacity::<u64>(usize::MAX)
         .write_iter(std::iter::repeat(0u64));
 }

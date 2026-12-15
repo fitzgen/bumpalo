@@ -1,99 +1,116 @@
-use bumpalo::{AllocOrInitError, BumpBuilder};
+use bumpalo::{AllocOrInitError, Bump};
 use criterion::*;
+use std::boxed::Box;
 use std::fmt::Write as _;
 
 #[derive(Default)]
-struct Small(u8);
+struct Small(
+    #[expect(
+        dead_code,
+        reason = "benchmark payload field is intentionally only used for its size"
+    )]
+    u8,
+);
 
 #[derive(Default)]
-struct Big([usize; 32]);
+struct Big(
+    #[expect(
+        dead_code,
+        reason = "benchmark payload field is intentionally only used for its size"
+    )]
+    [usize; 32],
+);
 
 fn alloc<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.emplace().write(black_box(Default::default()));
+        let val: &mut T = Box::leak(arena.emplace::<T>().write(black_box(Default::default())));
         black_box(val);
     }
 }
 
 fn alloc_with<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: &mut T = arena.emplace().write((|| black_box(Default::default()))());
+        let val: &mut T = Box::leak(
+            arena
+                .emplace::<T>()
+                .write((|| black_box(Default::default()))()),
+        );
         black_box(val);
     }
 }
 
 fn alloc_try_with<T: Default, E>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> =
-            ((|| black_box(Ok(Default::default())))()).map(|value| arena.emplace().write(value));
+        let val: Result<&mut T, E> = ((|| black_box(Ok(Default::default())))())
+            .map(|value| Box::leak(arena.emplace::<T>().write(value)));
         let _ = black_box(val);
     }
 }
 
 fn alloc_try_with_err<T, E: Default>(n: usize) {
     // Only enough capacity for one, since the allocation is undone.
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
-        let val: Result<&mut T, E> =
-            ((|| black_box(Err(Default::default())))()).map(|value| arena.emplace().write(value));
+        let val: Result<&mut T, E> = ((|| black_box(Err(Default::default())))())
+            .map(|value| Box::leak(arena.emplace::<T>().write(value)));
         let _ = black_box(val);
     }
 }
 
 fn try_alloc<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, _> = arena
-            .try_emplace()
-            .map(|place| place.write(black_box(Default::default())));
+            .try_emplace::<T>()
+            .map(|place| Box::leak(place.write(black_box(Default::default()))));
         let _ = black_box(val);
     }
 }
 
 fn try_alloc_with<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, _> = arena
-            .try_emplace()
-            .map(|place| place.write((|| black_box(Default::default()))()));
+            .try_emplace::<T>()
+            .map(|place| Box::leak(place.write((|| black_box(Default::default()))())));
         let _ = black_box(val);
     }
 }
 
 fn try_alloc_try_with<T: Default, E>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
-            .try_emplace()
+            .try_emplace::<T>()
             .map_err(AllocOrInitError::Alloc)
             .and_then(|place| {
                 ((|| black_box(Ok(Default::default())))())
                     .map_err(AllocOrInitError::Init)
-                    .map(|value| place.write(value))
+                    .map(|value| Box::leak(place.write(value)))
             });
         let _ = black_box(val);
     }
@@ -101,18 +118,18 @@ fn try_alloc_try_with<T: Default, E>(n: usize) {
 
 fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     // Only enough capacity for one, since the allocation is undone.
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
         let arena = black_box(&arena);
         let val: Result<&mut T, bumpalo::AllocOrInitError<E>> = arena
-            .try_emplace()
+            .try_emplace::<T>()
             .map_err(AllocOrInitError::Alloc)
             .and_then(|place| {
                 ((|| black_box(Err(Default::default())))())
                     .map_err(AllocOrInitError::Init)
-                    .map(|value| place.write(value))
+                    .map(|value| Box::leak(place.write(value)))
             });
         let _ = black_box(val);
     }
@@ -122,7 +139,7 @@ fn format_realloc(bump: &bumpalo::Bump, n: usize) {
     let n = criterion::black_box(n);
     let mut s = bump.emplace_str();
     write!(s, "Hello {:.*}", n, "World! ").unwrap();
-    criterion::black_box(s.into_str());
+    criterion::black_box(s.finish());
 }
 
 fn string_from_str_in(bump: &bumpalo::Bump, str: &str) {
@@ -135,7 +152,7 @@ fn string_push_str(bump: &bumpalo::Bump, str: &str) {
     let str = criterion::black_box(str);
     let mut s = bump.emplace_str_with_capacity(str.len());
     s.push_str(str);
-    criterion::black_box(s.into_str());
+    criterion::black_box(s.finish());
 }
 
 fn extend_u8(bump: &bumpalo::Bump, slice: &[u8]) {
@@ -181,14 +198,14 @@ fn bench_extend_from_slice_copy(c: &mut Criterion) {
         let mut group = c.benchmark_group(format!("extend {len} bytes"));
         group.throughput(Throughput::Elements(len as u64));
         group.bench_function("extend", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             b.iter(|| {
                 bump.reset();
                 extend_u8(&bump, str.as_bytes());
             });
         });
         group.bench_function("extend_from_slice", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             let str = "x".repeat(len);
             b.iter(|| {
                 bump.reset();
@@ -196,7 +213,7 @@ fn bench_extend_from_slice_copy(c: &mut Criterion) {
             });
         });
         group.bench_function("extend_from_slice_copy", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             let str = "x".repeat(len);
             b.iter(|| {
                 bump.reset();
@@ -247,7 +264,7 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
                 true => total_size,
                 false => 0,
             };
-            let mut bump = BumpBuilder::new().capacity(size_to_allocate).build();
+            let mut bump = Bump::builder().capacity(size_to_allocate).build();
 
             // This benchmark demonstrates the performance of looping over the slice-of-slices,
             // calling `extend_from_slice_copy` (and transitively, `reserve`) for each slice.
@@ -404,7 +421,7 @@ fn bench_string_from_str_in(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc");
     group.throughput(Throughput::Elements(len as u64));
     group.bench_function("from_str_in", |b| {
-        let mut bump = BumpBuilder::new().capacity(len).build();
+        let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);
         b.iter(|| {
             bump.reset();
@@ -419,7 +436,7 @@ fn bench_string_push_str(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc");
     group.throughput(Throughput::Elements(len as u64));
     group.bench_function("push_str", |b| {
-        let mut bump = BumpBuilder::new().capacity(len).build();
+        let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);
         b.iter(|| {
             bump.reset();

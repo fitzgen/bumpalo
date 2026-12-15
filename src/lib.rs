@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod builder;
+#[cfg(feature = "emplace")]
 mod emplace;
 
 use alloc::alloc::{Allocator, Global, Layout};
@@ -22,6 +23,7 @@ use core::slice;
 use alloc::alloc::AllocError;
 
 pub use builder::BumpBuilder;
+#[cfg(feature = "emplace")]
 pub use emplace::{Emplace, EmplaceSlice, EmplaceStr};
 
 /// An error returned from [`Bump::try_alloc_try_with`].
@@ -51,138 +53,50 @@ impl<E: Display> Display for AllocOrInitError<E> {
     }
 }
 
-/// An RAII guard to rewind an allocation on drop (due to failed initialization
-/// of the allocation).
-#[derive(Debug)]
-struct RewindGuard<'a, const MIN_ALIGN: usize, A: Allocator> {
-    bump: &'a Bump<MIN_ALIGN, A>,
-
-    /// The pointer we are guarding.
-    ptr: NonNull<u8>,
-
-    /// The checkpoint to rewind to on drop.
-    checkpoint: RawCheckpoint,
-
-    /// Whether the guard is active, and should rewind on drop.
-    active: bool,
-}
-
-impl<'a, const MIN_ALIGN: usize, A: Allocator> RewindGuard<'a, MIN_ALIGN, A> {
-    /// # Safety
-    ///
-    /// * `ptr` must be the most-recent allocation in `bump`
-    ///
-    /// * `checkpoint` must have been taken from `bump` just before `ptr`'s
-    ///   allocation.
-    ///
-    /// Ownership of `ptr` is moved into this guard, and it must not be used
-    /// again except through this guard.
-    unsafe fn new(
-        bump: &'a Bump<MIN_ALIGN, A>,
-        ptr: NonNull<u8>,
-        checkpoint: RawCheckpoint,
-    ) -> Self {
-        Self {
-            bump,
-            ptr,
-            checkpoint,
-            active: true,
-        }
-    }
-
-    /// Finish this guard, yielding ownership of its pointer.
-    fn finish(mut self) -> NonNull<u8> {
-        self.active = false;
-        self.ptr
-    }
-}
-
-impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A> {
-    fn drop(&mut self) {
-        if !self.active || !self.bump.is_last_allocation(self.ptr) {
-            return;
-        }
-
-        unsafe {
-            self.bump.reset_to_raw_checkpoint(self.checkpoint);
-        }
-    }
-}
-
 /// An arena to bump allocate into.
 ///
-/// ## No `Drop`s
+/// ## `Allocator` API
 ///
-/// Objects that are bump-allocated will never have their [`Drop`] implementation
-/// called &mdash; unless you do it manually yourself. This makes it relatively
-/// easy to leak memory or other resources.
-///
-/// If you have a type which internally manages
-///
-/// * an allocation from the global heap (e.g. [`Vec<T>`]),
-/// * open file descriptors (e.g. [`std::fs::File`]), or
-/// * any other resource that must be cleaned up (e.g. an `mmap`)
-///
-/// and relies on its `Drop` implementation to clean up the internal resource,
-/// then if you allocate that type with a `Bump`, you need to find a new way to
-/// clean up after it yourself.
-///
-/// Potential solutions are:
-///
-/// * Using [`alloc::boxed::Box::new_in`] instead of [`Bump::alloc`], which will
-///   drop wrapped values and use `Bump` as their allocator.
-///
-/// * Calling [`drop_in_place`][drop_in_place] or using
-///   [`std::mem::ManuallyDrop`][manuallydrop] to manually drop these types.
-///
-/// * Using [`std::vec::Vec`] with `Bump` as its allocator.
-///
-/// * Avoiding allocating these problematic types within a `Bump`.
-///
-/// Note that not calling `Drop` is memory safe! Destructors are never
-/// guaranteed to run in Rust, you can't rely on them for enforcing memory
-/// safety.
-///
-/// [`Drop`]: https://doc.rust-lang.org/std/ops/trait.Drop.html
-/// [`Vec<T>`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-/// [`std::fs::File`]: https://doc.rust-lang.org/std/fs/struct.File.html
-/// [drop_in_place]: https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html
-/// [manuallydrop]: https://doc.rust-lang.org/std/mem/struct.ManuallyDrop.html
-/// [`std::vec::Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-/// [`alloc::boxed::Box::new_in`]: https://doc.rust-lang.org/alloc/boxed/struct.Box.html#method.new_in
-///
-/// ## Example
+/// `Bump` implements the standard library's [`Allocator`] API, so you can use
+/// it with allocator-parameterized types like [`Vec`][alloc::vec::Vec] and
+/// [`Box`][alloc::boxed::Box]:
 ///
 /// ```
 /// use bumpalo::Bump;
+/// use std::{boxed::Box, vec::Vec};
 ///
 /// // Create a new bump arena.
 /// let bump = Bump::new();
 ///
-/// // Allocate values into the arena.
-/// let forty_two = bump.emplace().write(42);
+/// // Allocate a single value into the arena with `Box`.
+/// let forty_two = Box::new_in(42, &bump);
 /// assert_eq!(*forty_two, 42);
 ///
-/// // Mutable references are returned from allocation.
-/// let mut s = bump.emplace().write("bumpalo");
-/// *s = "the bump allocator; and also is a buffalo";
+/// // Create a `Vec` whose elements are allocated within the bump arena.
+/// let mut v = Vec::new_in(&bump);
+/// v.push(0);
+/// v.push(1);
+/// v.push(2);
+/// assert_eq!(&v, &[0, 1, 2]);
 /// ```
 ///
 /// ## The `Emplace` API
 ///
-/// `Bump` has a number of "emplace" methods that separate allocation from
-/// initialization. This is useful in certain edge-cases related to compiler
-/// optimizations. For example, `Box::new_in(x, &bump)` is semantically creating
-/// `x` on the stack, and then allocating space within `bump` for it, and then
-/// moving it into that space. However, the sequence we want is for the space to
-/// be allocated in `bump` and then for `x` constructed directly in that
-/// allocated space. Sometimes the compiler can automatically optimize the
-/// original sequence into the desired one for us. But in many cases, it
-/// cannot. The "emplace" methods let us make the desired sequencing explicit
-/// and subsequently allows the compiler to optimize the code such that it
+/// When the `emplace` cargo feature is enabled, `Bump` has a number of
+/// "emplace" methods that separate allocation from initialization. This is
+/// useful in certain edge-cases related to compiler optimizations. For example,
+/// `Box::new_in(x, &bump)` is semantically creating `x` on the stack, and then
+/// allocating space within `bump` for it, and then moving it into that
+/// space. However, the sequence we want is for the space to be allocated in
+/// `bump` and then for `x` constructed directly in that allocated
+/// space. Sometimes the compiler can automatically optimize the original
+/// sequence into the desired one for us. But in many cases, it cannot. The
+/// "emplace" methods let us make the desired sequencing explicit and
+/// subsequently allows the compiler to optimize the code such that it
 /// constructs `x` directly inside the allocated space in many more cases.
 ///
 /// ```
+/// # #[cfg(feature = "emplace")] {
 /// use bumpalo::Bump;
 ///
 /// let bump = Bump::new();
@@ -194,6 +108,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A
 ///     .write(42);
 ///
 /// assert_eq!(*x, 42);
+/// # }
 /// ```
 ///
 /// Furthermore, the emplace methods play nicer with fallible initialization and
@@ -201,6 +116,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A
 /// but each item's construction is also fallible:
 ///
 /// ```
+/// # #[cfg(feature = "emplace")]
 /// # fn foo() -> Result<(), ()> {
 /// use bumpalo::Bump;
 ///
@@ -208,19 +124,20 @@ impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A
 ///
 /// // Pre-allocate space for a slice in `bump`.
 /// let mut place = bump.emplace_slice_with_capacity(10);
-/// # let my_fallible_collection = || Vec::<Result<u32, ()>>::new();
+/// # let my_fallible_iterator = || Vec::<Result<u32, ()>>::new();
 ///
 /// // Iterate over `Result`s, propagating errors with `?`, and pushing the
 /// // items into place.
-/// for result in my_fallible_collection() {
+/// for result in my_fallible_iterator() {
 ///     let item = result?;
 ///     place.push(item);
 /// }
 ///
 /// // After all the items have been pushed, we can get the initialized slice.
-/// let slice = place.into_slice();
+/// let slice = place.finish();
 /// # Ok(())
 /// # }
+/// # #[cfg(feature = "emplace")]
 /// # foo().unwrap();
 /// ```
 ///
@@ -259,7 +176,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A
 /// assert_eq!(bump.allocation_limit(), None);
 /// bump.set_allocation_limit(Some(0));
 ///
-/// assert!(bump.try_emplace().map(|place| place.write(5)).is_err());
+/// assert!(bump.try_alloc_layout(std::alloc::Layout::new::<u8>()).is_err());
 ///
 /// bump.set_allocation_limit(Some(6));
 /// assert_eq!(bump.allocation_limit(), Some(6));
@@ -369,7 +286,7 @@ pub struct RawCheckpoint {
 
 impl<const MIN_ALIGN: usize> Default for Bump<MIN_ALIGN, Global> {
     fn default() -> Self {
-        BumpBuilder::new().min_align::<MIN_ALIGN>().build()
+        Bump::builder().min_align::<MIN_ALIGN>().build()
     }
 }
 
@@ -544,6 +461,32 @@ fn allocation_size_overflow<T>() -> T {
 }
 
 impl Bump<1, Global> {
+    /// Construct a builder for a new arena.
+    ///
+    /// See also the docs for [`BumpBuilder`].
+    ///
+    /// ## Example
+    ///
+    /// ```
+    /// extern crate alloc;
+    ///
+    /// use bumpalo::Bump;
+    ///
+    /// let bump = Bump::builder()
+    ///     // Configure the initial capacity.
+    ///     .capacity(1024)
+    ///     // Configure the underlying allocator that the chunks we bump-allocate
+    ///     // within are allocated from.
+    ///     .allocator(alloc::alloc::Global)
+    ///     // Build the `Bump` arena!
+    ///     .try_build()?;
+    /// # Ok::<_, alloc::alloc::AllocError>(())
+    /// ```
+    #[inline]
+    pub fn builder() -> BumpBuilder<Global, 1> {
+        BumpBuilder::default()
+    }
+
     /// Construct a new arena to bump allocate into.
     ///
     /// ## Example
@@ -553,7 +496,7 @@ impl Bump<1, Global> {
     /// # let _ = bump;
     /// ```
     pub fn new() -> Self {
-        BumpBuilder::new().build()
+        Bump::builder().build()
     }
 
     /// Construct a new arena with the specified byte capacity to bump allocate
@@ -568,9 +511,11 @@ impl Bump<1, Global> {
     ///
     /// ## Panics
     ///
-    /// Panics if allocating the initial capacity fails.
+    /// Panics if allocating the initial capacity fails. Use a [`BumpBuilder`]
+    /// and [`try_build`][BumpBuilder::try_build] to handle initial-capacity
+    /// allocation failures.
     pub fn with_capacity(capacity: usize) -> Self {
-        BumpBuilder::new().capacity(capacity).build()
+        Bump::builder().capacity(capacity).build()
     }
 }
 
@@ -582,12 +527,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
-    /// extern crate alloc;
+    /// use bumpalo::Bump;
     ///
-    /// let bump2 = bumpalo::BumpBuilder::new().min_align::<2>().build();
+    /// let bump2 = Bump::builder().min_align::<2>().build();
     /// assert_eq!(bump2.min_align(), 2);
     ///
-    /// let bump4 = bumpalo::BumpBuilder::new().min_align::<4>().build();
+    /// let bump4 = Bump::builder().min_align::<4>().build();
     /// assert_eq!(bump4.min_align(), 4);
     /// ```
     #[inline]
@@ -629,7 +574,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// bump.set_allocation_limit(Some(0));
     ///
-    /// assert!(bump.try_emplace().map(|place| place.write(5)).is_err());
+    /// assert!(bump.try_alloc_layout(std::alloc::Layout::new::<u8>()).is_err());
     /// ```
     pub fn set_allocation_limit(&self, limit: Option<usize>) {
         self.allocation_limit.set(limit);
@@ -779,21 +724,26 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Performs mass deallocation on everything allocated in this arena by
     /// resetting the pointer into the underlying chunk of memory to the start
-    /// of the chunk. Does not run any `Drop` implementations on deallocated
-    /// objects; see [the top-level documentation](struct.Bump.html) for details.
+    /// of the chunk.
     ///
     /// If this arena has allocated multiple chunks to bump allocate into, then
-    /// the excess chunks are returned to the global allocator.
+    /// the excess chunks are returned to the underlying allocator. Only the
+    /// largest chunk is kept, which makes usage patterns like `loop {
+    /// do_stuff_and_make_allocs(&bump); bump.reset(); }` self-balancing: after
+    /// a couple initial iterations it will reach a steady state and won't
+    /// allocate new chunks from the underlying allocator anymore.
     ///
     /// ## Example
     ///
     /// ```
+    /// use std::boxed::Box;
+    ///
     /// let mut bump = bumpalo::Bump::new();
     ///
     /// // Allocate a bunch of things.
     /// {
     ///     for i in 0..100 {
-    ///         bump.emplace().write(i);
+    ///         Box::leak(Box::new_in(i, &bump));
     ///     }
     /// }
     ///
@@ -803,7 +753,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// // Allocate some new things in the space previously occupied by the
     /// // original things.
     /// for j in 200..400 {
-    ///     bump.emplace().write(j);
+    ///     Box::leak(Box::new_in(j, &bump));
     /// }
     ///```
     pub fn reset(&mut self) {
@@ -885,23 +835,24 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
+    /// use std::boxed::Box;
     /// let bump = bumpalo::Bump::new();
     ///
     /// let before_a = bump.raw_checkpoint();
-    /// let a = bump.emplace().write('a');
+    /// let a = Box::leak(Box::new_in('a', &bump));
     ///
     /// assert_eq!(*a, 'a'); // okay
     ///
     /// {
     ///     let before_b = bump.raw_checkpoint();
-    ///     let b = bump.emplace().write('b');
+    ///     let b = Box::leak(Box::new_in('b', &bump));
     ///
     ///     assert_eq!(*a, 'a'); // okay
     ///     assert_eq!(*b, 'b'); // okay
     ///
     ///     {
     ///         let before_c = bump.raw_checkpoint();
-    ///         let c = bump.emplace().write('c');
+    ///         let c = Box::leak(Box::new_in('c', &bump));
     ///
     ///         assert_eq!(*a, 'a'); // okay
     ///         assert_eq!(*b, 'b'); // okay
@@ -1010,8 +961,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// Allocate space for a `T` and return an [`Emplace`] builder.
     ///
     /// The returned builder lets you initialize the value in place. If
-    /// the builder is dropped without being finalized, the allocation is
-    /// automatically reclaimed.
+    /// the builder is dropped without being finalized, its allocation is
+    /// deallocated when possible.
     ///
     /// ## Panics
     ///
@@ -1025,6 +976,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// assert_eq!(*x, 42);
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn emplace<T>(&self) -> Emplace<'_, T, MIN_ALIGN, A> {
         self.try_emplace().unwrap_or_else(|_| oom())
     }
@@ -1047,10 +999,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// # foo().unwrap();
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn try_emplace<T>(&self) -> Result<Emplace<'_, T, MIN_ALIGN, A>, AllocError> {
-        let layout = Layout::new::<T>();
-        let guard = self.try_alloc_layout_with_rewind(layout)?;
-        Ok(unsafe { Emplace::new(guard) })
+        Emplace::new(self)
     }
 
     /// Allocate space for a `[T]` slice and return an [`EmplaceSlice`]
@@ -1071,10 +1022,11 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// let mut place = bump.emplace_slice::<u8>();
     /// place.push(1);
     /// place.push(2);
-    /// let s = place.into_mut_slice();
-    /// assert_eq!(s, &[1, 2]);
+    /// let s = place.finish();
+    /// assert_eq!(&*s, &[1, 2]);
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn emplace_slice<T>(&self) -> EmplaceSlice<'_, T, MIN_ALIGN, A> {
         self.try_emplace_slice().unwrap_or_else(|_| oom())
     }
@@ -1086,6 +1038,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn try_emplace_slice<T>(&self) -> Result<EmplaceSlice<'_, T, MIN_ALIGN, A>, AllocError> {
         self.try_emplace_slice_with_capacity(1)
     }
@@ -1102,10 +1055,11 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ```
     /// let bump = bumpalo::Bump::new();
     /// let data = [1u8, 2, 3];
-    /// let s = bump.emplace_slice_with_capacity(data.len()).copy_slice(&data);
-    /// assert_eq!(s, &[1, 2, 3]);
+    /// let s = bump.emplace_slice_with_capacity(data.len()).clone_slice(&data);
+    /// assert_eq!(&*s, &[1, 2, 3]);
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn emplace_slice_with_capacity<T>(
         &self,
         capacity: usize,
@@ -1121,18 +1075,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Returns an error if the allocation fails.
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn try_emplace_slice_with_capacity<T>(
         &self,
         capacity: usize,
     ) -> Result<EmplaceSlice<'_, T, MIN_ALIGN, A>, AllocError> {
-        if mem::size_of::<T>() == 0 {
-            let layout = Layout::new::<T>();
-            let guard = self.try_alloc_layout_with_rewind(layout)?;
-            return Ok(unsafe { EmplaceSlice::new(guard, usize::MAX) });
-        }
-        let layout = Layout::array::<T>(capacity).map_err(|_| AllocError)?;
-        let guard = self.try_alloc_layout_with_rewind(layout)?;
-        Ok(unsafe { EmplaceSlice::new(guard, capacity) })
+        EmplaceSlice::new(self, capacity)
     }
 
     /// Allocate space for a string and return an [`EmplaceStr`] builder.
@@ -1147,10 +1095,11 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// let bump = bumpalo::Bump::new();
     /// let mut place = bump.emplace_str();
     /// place.push_str("hello");
-    /// let s = place.into_str();
-    /// assert_eq!(s, "hello");
+    /// let s = place.finish();
+    /// assert_eq!(&*s, "hello");
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn emplace_str(&self) -> EmplaceStr<'_, MIN_ALIGN, A> {
         self.try_emplace_str().unwrap_or_else(|_| oom())
     }
@@ -1162,9 +1111,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn try_emplace_str(&self) -> Result<EmplaceStr<'_, MIN_ALIGN, A>, AllocError> {
-        let slice = self.try_emplace_slice::<u8>()?;
-        Ok(unsafe { EmplaceStr::new(slice) })
+        EmplaceStr::new(self, 1)
     }
 
     /// Allocate space for a string with the given byte `capacity` and return
@@ -1179,9 +1128,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ```
     /// let bump = bumpalo::Bump::new();
     /// let s = bump.emplace_str_with_capacity(5).write_str("hello");
-    /// assert_eq!(s, "hello");
+    /// assert_eq!(&*s, "hello");
     /// ```
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn emplace_str_with_capacity(&self, capacity: usize) -> EmplaceStr<'_, MIN_ALIGN, A> {
         self.try_emplace_str_with_capacity(capacity)
             .unwrap_or_else(|_| oom())
@@ -1194,12 +1144,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Returns an error if the allocation fails.
     #[inline(always)]
+    #[cfg(feature = "emplace")]
     pub fn try_emplace_str_with_capacity(
         &self,
         capacity: usize,
     ) -> Result<EmplaceStr<'_, MIN_ALIGN, A>, AllocError> {
-        let slice = self.try_emplace_slice_with_capacity::<u8>(capacity)?;
-        Ok(unsafe { EmplaceStr::new(slice) })
+        EmplaceStr::new(self, capacity)
     }
 
     /// Allocate space for an object with the given `Layout`.
@@ -1337,9 +1287,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
-    /// use bumpalo::BumpBuilder;
+    /// use bumpalo::Bump;
     ///
-    /// let bump = BumpBuilder::new().capacity(100).build();
+    /// let bump = Bump::builder().capacity(100).build();
     ///
     /// let capacity = bump.chunk_capacity();
     /// assert!(capacity >= 100);
@@ -1359,7 +1309,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         unsafe {
             let allocation_limit_remaining = self.allocation_limit_remaining();
 
-            // Get a new chunk from the global allocator.
             let current_footer = self.current_chunk_footer.get();
             let current_layout = current_footer.as_ref().layout;
 
@@ -1420,16 +1369,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         }
     }
 
-    #[inline]
-    fn try_alloc_layout_with_rewind(
-        &self,
-        layout: Layout,
-    ) -> Result<RewindGuard<'_, MIN_ALIGN, A>, AllocError> {
-        let checkpoint = self.raw_checkpoint();
-        let ptr = self.try_alloc_layout(layout)?;
-        Ok(unsafe { RewindGuard::new(self, ptr, checkpoint) })
-    }
-
     /// Returns an iterator over each chunk of allocated memory that
     /// this arena has bump allocated into.
     ///
@@ -1473,12 +1412,13 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
+    /// use std::boxed::Box;
     /// let mut bump = bumpalo::Bump::new();
     ///
     /// // Allocate a bunch of `i32`s in this bump arena, potentially causing
     /// // additional memory chunks to be reserved.
     /// for i in 0..10000 {
-    ///     bump.emplace().write(i);
+    ///     Box::leak(Box::new_in(i, &bump));
     /// }
     ///
     /// // Iterate over each chunk we've bump allocated into. This is safe
@@ -1497,9 +1437,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// // then 'a'.
     ///
     /// bump.reset();
-    /// bump.emplace().write(b'a');
-    /// bump.emplace().write(b'b');
-    /// bump.emplace().write(b'c');
+    /// Box::leak(Box::new_in(b'a', &bump));
+    /// Box::leak(Box::new_in(b'b', &bump));
+    /// Box::leak(Box::new_in(b'c', &bump));
     ///
     /// assert_eq!(bump.iter_allocated_chunks().count(), 1);
     /// let chunk = bump.iter_allocated_chunks().nth(0).unwrap();
@@ -1564,9 +1504,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// ```
     /// let bump = bumpalo::Bump::new();
-    /// let _x = bump
-    ///     .emplace_slice_with_capacity::<u32>(5)
-    ///     .write_iter(std::iter::repeat(0).take(5));
+    /// use std::boxed::Box;
+    /// let _x = Box::new_in([0u32; 5], &bump);
     /// let bytes = bump.allocated_bytes();
     /// assert!(bytes >= core::mem::size_of::<u32>() * 5);
     /// ```

@@ -5,17 +5,20 @@ use core::cell::Cell;
 /// A builder for constructing a [`Bump`] and configuring its inner allocator,
 /// initial capacity, etc.
 ///
+/// Create a new `BumpBuilder` via [`Bump::builder()`].
+///
 /// ## Example
 ///
 /// ```
 /// extern crate alloc;
 ///
-/// use bumpalo::BumpBuilder;
+/// use bumpalo::Bump;
 ///
-/// let bump = BumpBuilder::new()
+/// let bump = Bump::builder()
 ///     // Configure the initial capacity.
 ///     .capacity(1024)
-///     // Configure the underlying allocator.
+///     // Configure the underlying allocator that the chunks we bump-allocate
+///     // within are allocated from.
 ///     .allocator(alloc::alloc::Global)
 ///     // Build the `Bump` arena!
 ///     .try_build()?;
@@ -37,28 +40,6 @@ impl<A: Allocator + Default, const MIN_ALIGN: usize> Default for BumpBuilder<A, 
     }
 }
 
-impl BumpBuilder<Global, 1> {
-    /// Construct a builder that uses the global allocator.
-    #[inline]
-    pub fn new() -> Self {
-        Self {
-            allocator: Global,
-            capacity: 0,
-        }
-    }
-}
-
-impl<A: Allocator> BumpBuilder<A, 1> {
-    /// Construct a builder with the given allocator.
-    #[inline]
-    pub fn new_in(allocator: A) -> Self {
-        Self {
-            allocator,
-            capacity: 0,
-        }
-    }
-}
-
 impl<A: Allocator, const MIN_ALIGN: usize> BumpBuilder<A, MIN_ALIGN> {
     /// Set the minimum alignment for the bump arena.
     ///
@@ -67,15 +48,23 @@ impl<A: Allocator, const MIN_ALIGN: usize> BumpBuilder<A, MIN_ALIGN> {
     /// # Example
     ///
     /// ```
-    /// use bumpalo::BumpBuilder;
+    /// use bumpalo::Bump;
     ///
-    /// let bump = BumpBuilder::new()
+    /// let bump = Bump::builder()
     ///     // Use turbofish syntax to provide the minimum alignment.
     ///     .min_align::<{2 * core::mem::size_of::<usize>()}>()
     ///     .build();
     /// ```
     #[inline]
     pub fn min_align<const NEW_MIN_ALIGN: usize>(self) -> BumpBuilder<A, NEW_MIN_ALIGN> {
+        assert!(
+            NEW_MIN_ALIGN.is_power_of_two(),
+            "MIN_ALIGN must be a power of two; found {NEW_MIN_ALIGN}"
+        );
+        assert!(
+            NEW_MIN_ALIGN <= CHUNK_ALIGN,
+            "MIN_ALIGN may not be larger than {CHUNK_ALIGN}; found {NEW_MIN_ALIGN}"
+        );
         BumpBuilder {
             allocator: self.allocator,
             capacity: self.capacity,

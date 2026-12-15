@@ -1,3 +1,5 @@
+#![cfg(feature = "emplace")]
+
 extern crate alloc;
 
 use crate::check::check;
@@ -54,6 +56,35 @@ fn test_box_basic() {
     assert_eq!("hello", &*value);
     *value = "world".to_string();
     assert_eq!("world", &*value);
+}
+
+#[test]
+fn emplace_write_returns_box() {
+    let bump = Bump::new();
+
+    let mut value = bump.emplace().write(1u32);
+    assert_eq!(*value, 1);
+    *value = 2;
+    assert_eq!(&*value, &2);
+
+    let value = bump.emplace().write(3u32);
+    assert_eq!(*value, 3);
+
+    let value = bump.emplace().write(String::from("hello"));
+    assert_eq!(&*value, "hello");
+}
+
+#[test]
+fn emplace_slice_finish() {
+    let bump = Bump::new();
+    let mut place = bump.emplace_slice::<u32>();
+    place.push(10);
+    place.push(20);
+
+    let mut value = place.finish();
+    assert_eq!(&*value, &[10, 20]);
+    value[0] = 30;
+    assert_eq!(&*value, &[30, 20]);
 }
 
 fn _box_is_covariant<'sup, 'sub: 'sup>(
