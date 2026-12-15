@@ -990,7 +990,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             // chunk.
             dealloc_chunks_until_stop(&self.allocator, prev_chunk, checkpoint.chunk);
 
-            // Reset the current chunk to the start.
+            // Reset the current chunk's bump finger to the end of the chunk,
+            // i.e. the start of the chunk footer.
             cur_chunk.as_ref().ptr.set(cur_chunk.cast());
 
             // Recalculate allocated bytes for the current chunk in case there
@@ -1001,7 +1002,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             debug_assert_eq!(
                 self.current_chunk_footer.get().as_ref().ptr.get(),
                 self.current_chunk_footer.get().cast(),
-                "current chunk should be reset to the start of it's allocation"
+                "current chunk should be reset to the end of its allocation"
             );
         }
     }

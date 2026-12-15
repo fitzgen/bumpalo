@@ -426,3 +426,37 @@ fn reset_to_raw_checkpoint_on_fresh_bump_does_not_race() {
 
     t.join().unwrap();
 }
+
+#[test]
+fn emplace_new_chunk_rewinds_to_preserve_chunk_capacity() {
+    type Big = [u8; 4096];
+
+    let bump = BumpBuilder::new().capacity(64).build();
+    bump.emplace().write(1u8);
+
+    let bytes_before = bump.allocated_bytes_including_metadata();
+    drop(bump.emplace::<Big>());
+
+    assert!(bump.chunk_capacity() >= mem::size_of::<Big>());
+
+    bump.emplace().write([0u8; 4096]);
+    let delta = bump.allocated_bytes_including_metadata() - bytes_before;
+    assert!(delta < 2 * mem::size_of::<Big>());
+}
+
+#[test]
+fn try_emplace_new_chunk_rewinds_to_preserve_chunk_capacity() {
+    type Big = [u8; 4096];
+
+    let bump = BumpBuilder::new().capacity(64).build();
+    bump.emplace().write(1u8);
+
+    let bytes_before = bump.allocated_bytes_including_metadata();
+    drop(bump.try_emplace::<Big>().unwrap());
+
+    assert!(bump.chunk_capacity() >= mem::size_of::<Big>());
+
+    bump.emplace().write([0u8; 4096]);
+    let delta = bump.allocated_bytes_including_metadata() - bytes_before;
+    assert!(delta < 2 * mem::size_of::<Big>());
+}

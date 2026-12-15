@@ -150,10 +150,12 @@ enum RawCheckpointOp {
     Alloc(u8, usize),
     Realloc(u8, usize),
     Dealloc,
+    DropLargeEmplace,
 }
 
 impl RawCheckpointOp {
     const MAX_SIZE: usize = 100;
+    const LARGE_SIZE: usize = 4096;
 }
 
 #[test]
@@ -567,7 +569,7 @@ fn stress_raw_checkpoints() -> CheckResult<Vec<RawCheckpointOp>> {
 
         const MAX_OPS: usize = 100;
 
-        let bump = Bump::new();
+        let bump = BumpBuilder::new().capacity(64).build();
         let alloc = &bump;
 
         // The set of live allocations, as well as their expected fill byte and
@@ -639,6 +641,17 @@ fn stress_raw_checkpoints() -> CheckResult<Vec<RawCheckpointOp>> {
                             alloc.deallocate(ptr, layout);
                         }
                     }
+                }
+                RawCheckpointOp::DropLargeEmplace => {
+                    let place = bump
+                        .try_emplace::<[u8; RawCheckpointOp::LARGE_SIZE]>()
+                        .unwrap();
+                    drop(place);
+
+                    assert!(
+                        bump.chunk_capacity() >= RawCheckpointOp::LARGE_SIZE,
+                        "dropping a large emplace should leave the chunk reusable"
+                    );
                 }
             }
 
