@@ -55,46 +55,6 @@ impl<E: Display> Display for AllocOrInitError<E> {
 
 /// An arena to bump allocate into.
 ///
-/// ## No `Drop`s
-///
-/// Objects that are bump-allocated will never have their [`Drop`] implementation
-/// called &mdash; unless you do it manually yourself. This makes it relatively
-/// easy to leak memory or other resources.
-///
-/// If you have a type which internally manages
-///
-/// * an allocation from the global heap (e.g. [`Vec<T>`]),
-/// * open file descriptors (e.g. [`std::fs::File`]), or
-/// * any other resource that must be cleaned up (e.g. an `mmap`)
-///
-/// and relies on its `Drop` implementation to clean up the internal resource,
-/// then if you allocate that type with a `Bump`, you need to find a new way to
-/// clean up after it yourself.
-///
-/// Potential solutions are:
-///
-/// * Using [`alloc::boxed::Box::new_in`] instead of [`Bump::alloc`], which will
-///   drop wrapped values and use `Bump` as their allocator.
-///
-/// * Calling [`drop_in_place`][drop_in_place] or using
-///   [`std::mem::ManuallyDrop`][manuallydrop] to manually drop these types.
-///
-/// * Using [`std::vec::Vec`] with `Bump` as its allocator.
-///
-/// * Avoiding allocating these problematic types within a `Bump`.
-///
-/// Note that not calling `Drop` is memory safe! Destructors are never
-/// guaranteed to run in Rust, you can't rely on them for enforcing memory
-/// safety.
-///
-/// [`Drop`]: https://doc.rust-lang.org/std/ops/trait.Drop.html
-/// [`Vec<T>`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-/// [`std::fs::File`]: https://doc.rust-lang.org/std/fs/struct.File.html
-/// [drop_in_place]: https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html
-/// [manuallydrop]: https://doc.rust-lang.org/std/mem/struct.ManuallyDrop.html
-/// [`std::vec::Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-/// [`alloc::boxed::Box::new_in`]: https://doc.rust-lang.org/alloc/boxed/struct.Box.html#method.new_in
-///
 /// ## `Allocator` API
 ///
 /// `Bump` implements the standard library's [`Allocator`] API, so you can use
@@ -736,16 +696,20 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// Performs mass deallocation on everything allocated in this arena by
     /// resetting the pointer into the underlying chunk of memory to the start
-    /// of the chunk. Does not run any `Drop` implementations on deallocated
-    /// objects; see [the top-level documentation](struct.Bump.html) for details.
+    /// of the chunk.
     ///
     /// If this arena has allocated multiple chunks to bump allocate into, then
-    /// the excess chunks are returned to the global allocator.
+    /// the excess chunks are returned to the underlying allocator. Only the
+    /// largest chunk is kept, which makes usage patterns like `loop {
+    /// do_stuff_and_make_allocs(&bump); bump.reset(); }` self-balancing: after
+    /// a couple initial iterations it will reach a steady state and won't
+    /// allocate new chunks from the underlying allocator anymore.
     ///
     /// ## Example
     ///
     /// ```
     /// use std::boxed::Box;
+    ///
     /// let mut bump = bumpalo::Bump::new();
     ///
     /// // Allocate a bunch of things.
@@ -1317,7 +1281,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         unsafe {
             let allocation_limit_remaining = self.allocation_limit_remaining();
 
-            // Get a new chunk from the global allocator.
             let current_footer = self.current_chunk_footer.get();
             let current_layout = current_footer.as_ref().layout;
 

@@ -25,24 +25,11 @@ These trade offs make bump allocation well-suited for *phase-oriented*
 allocations. That is, a group of objects that will all be allocated during the
 same program phase, used, and then can all be deallocated together as a group.
 
-### Deallocation en Masse, but no `Drop`
-
-To deallocate all the objects in the arena at once, we can simply reset the bump
-pointer back to the start of the arena's memory chunk. This makes mass
-deallocation *extremely* fast, but allocated objects' [`Drop`] implementations are
-not invoked.
-
-> **However:** [`Box<T, &Bump>`][std::boxed::Box] can be used to wrap `T` values
-> allocated in the `Bump` arena, and calls `T`'s `Drop` implementation when the
-> `Box<T>` wrapper goes out of scope.
-
-[`Drop`]: https://doc.rust-lang.org/std/ops/trait.Drop.html
-[`std::boxed::Box`]: https://doc.rust-lang.org/std/boxed/struct.Box.html
-
 ### What happens when the memory chunk is full?
 
-This implementation will allocate a new memory chunk from the global allocator
-and then start bump allocating into this new memory chunk.
+This implementation will allocate a new memory chunk from the underlying
+allocator (which is, by default, the global allocator) and then start bump
+allocating into this new memory chunk.
 
 ### Example: `Allocator` API
 

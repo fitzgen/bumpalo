@@ -15,7 +15,8 @@ use core::cell::Cell;
 /// let bump = BumpBuilder::new()
 ///     // Configure the initial capacity.
 ///     .capacity(1024)
-///     // Configure the underlying allocator.
+///     // Configure the underlying allocator that the chunks we bump-allocate
+///     // within are allocated from.
 ///     .allocator(alloc::alloc::Global)
 ///     // Build the `Bump` arena!
 ///     .try_build()?;
