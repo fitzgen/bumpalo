@@ -1,5 +1,5 @@
 use crate::check::check;
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
 use std::alloc::{AllocError, Allocator, Layout};
@@ -67,7 +67,7 @@ unsafe impl Allocator for LimitedAllocator {
 fn bump_can_use_a_limited_inner_allocator() {
     let allocator = LimitedAllocator::new(8 * 1024);
     let live = allocator.clone();
-    let bump = BumpBuilder::new_in(allocator).build();
+    let bump = Bump::builder().allocator(allocator).build();
     let layout = Layout::from_size_align(1024, 1).unwrap();
 
     let mut allocations = Vec::new();
@@ -86,7 +86,7 @@ fn bump_can_use_a_limited_inner_allocator() {
 fn bump_builder_configures_initial_capacity() {
     const CAPACITY: usize = 1024;
 
-    let bump = BumpBuilder::new().capacity(CAPACITY).build();
+    let bump = Bump::builder().capacity(CAPACITY).build();
 
     assert!(bump.chunk_capacity() >= CAPACITY);
 }
@@ -98,7 +98,7 @@ fn bump_builder_initial_allocation_can_fail() {
 
     let allocator = LimitedAllocator::new(LIMIT);
     let live = allocator.clone();
-    let result = BumpBuilder::new()
+    let result = Bump::builder()
         .capacity(CAPACITY)
         .allocator(allocator)
         .try_build();
@@ -299,7 +299,7 @@ fn allocator_api_push_a_bunch_of_items() {
 #[test]
 fn allocator_reallocation_behaviors() {
     const CAPACITY: usize = 4096;
-    let mut bump = BumpBuilder::new().capacity(CAPACITY).build();
+    let mut bump = Bump::builder().capacity(CAPACITY).build();
 
     let layout = Layout::from_size_align(100, 1).unwrap();
     let p = bump.allocate(layout).unwrap().cast::<u8>();

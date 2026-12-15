@@ -1,7 +1,7 @@
 #![cfg(feature = "emplace")]
 
 use crate::check::check;
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::mutators as m;
 use mutatis::Result as MutatisResult;
@@ -190,7 +190,7 @@ fn emplace_slice_operation_corpus() -> Vec<EmplaceSliceProgram> {
 
 #[test]
 fn growing_place_drop_preserves_intervening_allocation() {
-    let bump = BumpBuilder::new().capacity(8192).build();
+    let bump = Bump::builder().capacity(8192).build();
 
     let mut place = bump.emplace_slice_with_capacity::<u8>(1);
     place.push(1);
@@ -512,7 +512,7 @@ fn alignment_single_values() -> CheckResult<Vec<u64>> {
     check().run(|values: &Vec<u64>| -> Result<(), String> {
         macro_rules! test_align {
             ($align:literal) => {{
-                let bump = BumpBuilder::new().min_align::<$align>().build();
+                let bump = Bump::builder().min_align::<$align>().build();
                 for v in values {
                     let r = std::boxed::Box::leak(bump.emplace().write(*v));
                     let ptr = r as *const u64 as usize;
@@ -536,7 +536,7 @@ fn alignment_slices() -> CheckResult<Vec<Vec<u32>>> {
     check().run(|data: &Vec<Vec<u32>>| -> Result<(), String> {
         macro_rules! test_align {
             ($align:literal) => {{
-                let bump = BumpBuilder::new().min_align::<$align>().build();
+                let bump = Bump::builder().min_align::<$align>().build();
                 for slice in data {
                     let r = bump
                         .emplace_slice_with_capacity(slice.len())

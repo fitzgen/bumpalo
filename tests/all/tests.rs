@@ -2,7 +2,7 @@
 
 extern crate alloc;
 
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use std::alloc::Layout;
 use std::fmt::Debug;
 use std::mem;
@@ -150,7 +150,7 @@ where
     I: Clone + Iterator<Item = T> + DoubleEndedIterator,
 {
     for &initial_size in &[0, 1, 8, 11, 0x1000, 0x12345] {
-        let mut b = BumpBuilder::new().capacity(initial_size).build();
+        let mut b = Bump::builder().capacity(initial_size).build();
 
         for v in iter.clone() {
             std::boxed::Box::leak(b.emplace().write(v));
@@ -209,7 +209,7 @@ fn test_reset() {
 #[test]
 fn test_alignment() {
     for &alignment in &[2, 4, 8, 16, 32, 64] {
-        let b = BumpBuilder::new().capacity(513).build();
+        let b = Bump::builder().capacity(513).build();
         let layout = std::alloc::Layout::from_size_align(alignment, alignment).unwrap();
 
         for _ in 0..1024 {
@@ -221,7 +221,7 @@ fn test_alignment() {
 
 #[test]
 fn test_chunk_capacity() {
-    let b = BumpBuilder::new().capacity(512).build();
+    let b = Bump::builder().capacity(512).build();
     let orig_capacity = b.chunk_capacity();
     std::boxed::Box::leak(b.emplace().write(true));
     assert!(b.chunk_capacity() < orig_capacity);
@@ -254,7 +254,7 @@ fn test_debug_assert_data_le_bump_ptr_pr_313() {
 
 #[test]
 fn test_debug_assert_ptr_align_pr_313() {
-    let bump = BumpBuilder::new().min_align::<16>().build();
+    let bump = Bump::builder().min_align::<16>().build();
     bump.emplace().write(0u8);
 }
 
@@ -354,7 +354,7 @@ fn emplace_drop_after_intervening_realloc() {
 
 #[test]
 fn emplace_drop_after_intervening_chunk_alloc() {
-    let mut bump = BumpBuilder::new().capacity(64).build();
+    let mut bump = Bump::builder().capacity(64).build();
 
     let initial_chunks = bump.iter_allocated_chunks().count();
 
@@ -428,7 +428,7 @@ fn reset_to_raw_checkpoint_on_fresh_bump_does_not_race() {
 fn emplace_new_chunk_is_kept_for_reuse() {
     type Big = [u8; 4096];
 
-    let bump = BumpBuilder::new().capacity(64).build();
+    let bump = Bump::builder().capacity(64).build();
     std::boxed::Box::leak(bump.emplace().write(1u8));
 
     let bytes_before = bump.allocated_bytes_including_metadata();
@@ -445,7 +445,7 @@ fn emplace_new_chunk_is_kept_for_reuse() {
 fn try_emplace_new_chunk_is_kept_for_reuse() {
     type Big = [u8; 4096];
 
-    let bump = BumpBuilder::new().capacity(64).build();
+    let bump = Bump::builder().capacity(64).build();
     std::boxed::Box::leak(bump.emplace().write(1u8));
 
     let bytes_before = bump.allocated_bytes_including_metadata();

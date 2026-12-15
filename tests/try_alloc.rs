@@ -1,4 +1,4 @@
-use bumpalo::{AllocOrInitError, Bump, BumpBuilder};
+use bumpalo::{AllocOrInitError, Bump};
 use rand::Rng;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -125,7 +125,7 @@ fn main() {
             "BumpBuilder::try_build fails when global allocator fails",
             || {
                 GLOBAL_ALLOCATOR.with_alloc_failures(|| {
-                    assert!(BumpBuilder::new().capacity(1).try_build().is_err());
+                    assert!(Bump::builder().capacity(1).try_build().is_err());
                 });
             }
         ),

@@ -1,7 +1,7 @@
 #![cfg(feature = "emplace")]
 
 use crate::check::check;
-use bumpalo::{Bump, BumpBuilder};
+use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
 use std::alloc::Allocator;
@@ -236,7 +236,7 @@ fn test_alignment_chunks() -> CheckResult<Vec<usize>> {
     check().run(|sizes: &Vec<usize>| -> Result<(), String> {
         const SUPPORTED_ALIGNMENTS: &[usize] = &[1, 2, 4, 8, 16];
         for &alignment in SUPPORTED_ALIGNMENTS {
-            let mut b = BumpBuilder::new().capacity(513).build();
+            let mut b = Bump::builder().capacity(513).build();
             let mut sizes = sizes
                 .iter()
                 .map(|&size| (size % 10) * alignment)
@@ -577,7 +577,7 @@ fn stress_raw_checkpoints() -> CheckResult<Vec<RawCheckpointOp>> {
 
         const MAX_OPS: usize = 100;
 
-        let bump = BumpBuilder::new().capacity(64).build();
+        let bump = Bump::builder().capacity(64).build();
         let alloc = &bump;
 
         // The set of live allocations, as well as their expected fill byte and

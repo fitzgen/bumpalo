@@ -1,4 +1,4 @@
-use bumpalo::{AllocOrInitError, BumpBuilder};
+use bumpalo::{AllocOrInitError, Bump};
 use criterion::*;
 use std::boxed::Box;
 use std::fmt::Write as _;
@@ -22,7 +22,7 @@ struct Big(
 );
 
 fn alloc<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
@@ -33,7 +33,7 @@ fn alloc<T: Default>(n: usize) {
 }
 
 fn alloc_with<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
@@ -48,7 +48,7 @@ fn alloc_with<T: Default>(n: usize) {
 }
 
 fn alloc_try_with<T: Default, E>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
@@ -61,7 +61,7 @@ fn alloc_try_with<T: Default, E>(n: usize) {
 
 fn alloc_try_with_err<T, E: Default>(n: usize) {
     // Only enough capacity for one, since the allocation is undone.
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
@@ -73,7 +73,7 @@ fn alloc_try_with_err<T, E: Default>(n: usize) {
 }
 
 fn try_alloc<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
@@ -86,7 +86,7 @@ fn try_alloc<T: Default>(n: usize) {
 }
 
 fn try_alloc_with<T: Default>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<T>())
         .build();
     for _ in 0..n {
@@ -99,7 +99,7 @@ fn try_alloc_with<T: Default>(n: usize) {
 }
 
 fn try_alloc_try_with<T: Default, E>(n: usize) {
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(n * std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
@@ -118,7 +118,7 @@ fn try_alloc_try_with<T: Default, E>(n: usize) {
 
 fn try_alloc_try_with_err<T, E: Default>(n: usize) {
     // Only enough capacity for one, since the allocation is undone.
-    let arena = BumpBuilder::new()
+    let arena = Bump::builder()
         .capacity(std::mem::size_of::<Result<T, E>>())
         .build();
     for _ in 0..n {
@@ -198,14 +198,14 @@ fn bench_extend_from_slice_copy(c: &mut Criterion) {
         let mut group = c.benchmark_group(format!("extend {len} bytes"));
         group.throughput(Throughput::Elements(len as u64));
         group.bench_function("extend", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             b.iter(|| {
                 bump.reset();
                 extend_u8(&bump, str.as_bytes());
             });
         });
         group.bench_function("extend_from_slice", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             let str = "x".repeat(len);
             b.iter(|| {
                 bump.reset();
@@ -213,7 +213,7 @@ fn bench_extend_from_slice_copy(c: &mut Criterion) {
             });
         });
         group.bench_function("extend_from_slice_copy", |b| {
-            let mut bump = BumpBuilder::new().capacity(len).build();
+            let mut bump = Bump::builder().capacity(len).build();
             let str = "x".repeat(len);
             b.iter(|| {
                 bump.reset();
@@ -264,7 +264,7 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
                 true => total_size,
                 false => 0,
             };
-            let mut bump = BumpBuilder::new().capacity(size_to_allocate).build();
+            let mut bump = Bump::builder().capacity(size_to_allocate).build();
 
             // This benchmark demonstrates the performance of looping over the slice-of-slices,
             // calling `extend_from_slice_copy` (and transitively, `reserve`) for each slice.
@@ -421,7 +421,7 @@ fn bench_string_from_str_in(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc");
     group.throughput(Throughput::Elements(len as u64));
     group.bench_function("from_str_in", |b| {
-        let mut bump = BumpBuilder::new().capacity(len).build();
+        let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);
         b.iter(|| {
             bump.reset();
@@ -436,7 +436,7 @@ fn bench_string_push_str(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc");
     group.throughput(Throughput::Elements(len as u64));
     group.bench_function("push_str", |b| {
-        let mut bump = BumpBuilder::new().capacity(len).build();
+        let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);
         b.iter(|| {
             bump.reset();

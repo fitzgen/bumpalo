@@ -286,7 +286,7 @@ pub struct RawCheckpoint {
 
 impl<const MIN_ALIGN: usize> Default for Bump<MIN_ALIGN, Global> {
     fn default() -> Self {
-        BumpBuilder::new().min_align::<MIN_ALIGN>().build()
+        Bump::builder().min_align::<MIN_ALIGN>().build()
     }
 }
 
@@ -461,6 +461,32 @@ fn allocation_size_overflow<T>() -> T {
 }
 
 impl Bump<1, Global> {
+    /// Construct a builder for a new arena.
+    ///
+    /// See also the docs for [`BumpBuilder`].
+    ///
+    /// ## Example
+    ///
+    /// ```
+    /// extern crate alloc;
+    ///
+    /// use bumpalo::Bump;
+    ///
+    /// let bump = Bump::builder()
+    ///     // Configure the initial capacity.
+    ///     .capacity(1024)
+    ///     // Configure the underlying allocator that the chunks we bump-allocate
+    ///     // within are allocated from.
+    ///     .allocator(alloc::alloc::Global)
+    ///     // Build the `Bump` arena!
+    ///     .try_build()?;
+    /// # Ok::<_, alloc::alloc::AllocError>(())
+    /// ```
+    #[inline]
+    pub fn builder() -> BumpBuilder<Global, 1> {
+        BumpBuilder::default()
+    }
+
     /// Construct a new arena to bump allocate into.
     ///
     /// ## Example
@@ -470,7 +496,7 @@ impl Bump<1, Global> {
     /// # let _ = bump;
     /// ```
     pub fn new() -> Self {
-        BumpBuilder::new().build()
+        Bump::builder().build()
     }
 
     /// Construct a new arena with the specified byte capacity to bump allocate
@@ -485,9 +511,11 @@ impl Bump<1, Global> {
     ///
     /// ## Panics
     ///
-    /// Panics if allocating the initial capacity fails.
+    /// Panics if allocating the initial capacity fails. Use a [`BumpBuilder`]
+    /// and [`try_build`][BumpBuilder::try_build] to handle initial-capacity
+    /// allocation failures.
     pub fn with_capacity(capacity: usize) -> Self {
-        BumpBuilder::new().capacity(capacity).build()
+        Bump::builder().capacity(capacity).build()
     }
 }
 
@@ -499,12 +527,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
-    /// extern crate alloc;
+    /// use bumpalo::Bump;
     ///
-    /// let bump2 = bumpalo::BumpBuilder::new().min_align::<2>().build();
+    /// let bump2 = Bump::builder().min_align::<2>().build();
     /// assert_eq!(bump2.min_align(), 2);
     ///
-    /// let bump4 = bumpalo::BumpBuilder::new().min_align::<4>().build();
+    /// let bump4 = Bump::builder().min_align::<4>().build();
     /// assert_eq!(bump4.min_align(), 4);
     /// ```
     #[inline]
@@ -1259,9 +1287,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// ## Example
     ///
     /// ```
-    /// use bumpalo::BumpBuilder;
+    /// use bumpalo::Bump;
     ///
-    /// let bump = BumpBuilder::new().capacity(100).build();
+    /// let bump = Bump::builder().capacity(100).build();
     ///
     /// let capacity = bump.chunk_capacity();
     /// assert!(capacity >= 100);
