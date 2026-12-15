@@ -4,10 +4,12 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[doc(hidden)]
-pub extern crate alloc as core_alloc;
+extern crate alloc;
 
+mod builder;
 mod emplace;
 
+use alloc::alloc::{Allocator, Global, Layout};
 use core::cell::Cell;
 use core::cmp::{max, Ordering};
 use core::fmt::Display;
@@ -16,10 +18,10 @@ use core::marker::PhantomData;
 use core::mem;
 use core::ptr::{self, NonNull};
 use core::slice;
-use core_alloc::alloc::{alloc, dealloc, Layout};
 
-use core_alloc::alloc::{AllocError, Allocator};
+use alloc::alloc::AllocError;
 
+pub use builder::BumpBuilder;
 pub use emplace::{Emplace, EmplaceSlice, EmplaceStr};
 
 /// An error returned from [`Bump::try_alloc_try_with`].
@@ -52,8 +54,8 @@ impl<E: Display> Display for AllocOrInitError<E> {
 /// An RAII guard to rewind an allocation on drop (due to failed initialization
 /// of the allocation).
 #[derive(Debug)]
-struct RewindGuard<'a, const MIN_ALIGN: usize> {
-    bump: &'a Bump<MIN_ALIGN>,
+struct RewindGuard<'a, const MIN_ALIGN: usize, A: Allocator> {
+    bump: &'a Bump<MIN_ALIGN, A>,
 
     /// The pointer we are guarding.
     ptr: NonNull<u8>,
@@ -65,7 +67,7 @@ struct RewindGuard<'a, const MIN_ALIGN: usize> {
     active: bool,
 }
 
-impl<'a, const MIN_ALIGN: usize> RewindGuard<'a, MIN_ALIGN> {
+impl<'a, const MIN_ALIGN: usize, A: Allocator> RewindGuard<'a, MIN_ALIGN, A> {
     /// # Safety
     ///
     /// * `ptr` must be the most-recent allocation in `bump`
@@ -75,7 +77,11 @@ impl<'a, const MIN_ALIGN: usize> RewindGuard<'a, MIN_ALIGN> {
     ///
     /// Ownership of `ptr` is moved into this guard, and it must not be used
     /// again except through this guard.
-    unsafe fn new(bump: &'a Bump<MIN_ALIGN>, ptr: NonNull<u8>, checkpoint: RawCheckpoint) -> Self {
+    unsafe fn new(
+        bump: &'a Bump<MIN_ALIGN, A>,
+        ptr: NonNull<u8>,
+        checkpoint: RawCheckpoint,
+    ) -> Self {
         Self {
             bump,
             ptr,
@@ -91,7 +97,7 @@ impl<'a, const MIN_ALIGN: usize> RewindGuard<'a, MIN_ALIGN> {
     }
 }
 
-impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
+impl<const MIN_ALIGN: usize, A: Allocator> Drop for RewindGuard<'_, MIN_ALIGN, A> {
     fn drop(&mut self) {
         if !self.active || !self.bump.is_last_allocation(self.ptr) {
             return;
@@ -262,10 +268,11 @@ impl<const MIN_ALIGN: usize> Drop for RewindGuard<'_, MIN_ALIGN> {
 /// assert_eq!(bump.allocation_limit(), None);
 /// ```
 #[derive(Debug)]
-pub struct Bump<const MIN_ALIGN: usize = 1> {
+pub struct Bump<const MIN_ALIGN: usize = 1, A: Allocator = Global> {
     // The current chunk we are bump allocating within.
     current_chunk_footer: Cell<NonNull<ChunkFooter>>,
     allocation_limit: Cell<Option<usize>>,
+    allocator: A,
 }
 
 #[repr(C)]
@@ -360,29 +367,30 @@ pub struct RawCheckpoint {
     ptr: NonNull<u8>,
 }
 
-impl<const MIN_ALIGN: usize> Default for Bump<MIN_ALIGN> {
+impl<const MIN_ALIGN: usize> Default for Bump<MIN_ALIGN, Global> {
     fn default() -> Self {
-        Self::with_min_align()
+        BumpBuilder::new().min_align::<MIN_ALIGN>().build()
     }
 }
 
-impl<const MIN_ALIGN: usize> Drop for Bump<MIN_ALIGN> {
+impl<const MIN_ALIGN: usize, A: Allocator> Drop for Bump<MIN_ALIGN, A> {
     fn drop(&mut self) {
         unsafe {
-            dealloc_chunk_list(self.current_chunk_footer.get());
+            dealloc_chunk_list(&self.allocator, self.current_chunk_footer.get());
         }
     }
 }
 
 /// Deallocate the full chunk list.
 #[inline]
-unsafe fn dealloc_chunk_list(chunk: NonNull<ChunkFooter>) {
-    dealloc_chunks_until_stop(chunk, EMPTY_CHUNK.get());
+unsafe fn dealloc_chunk_list<A: Allocator>(allocator: &A, chunk: NonNull<ChunkFooter>) {
+    dealloc_chunks_until_stop(allocator, chunk, EMPTY_CHUNK.get());
 }
 
 /// Keep deallocating chunks until we get to `stop_chunk`, which is retained.
 #[inline]
-unsafe fn dealloc_chunks_until_stop(
+unsafe fn dealloc_chunks_until_stop<A: Allocator>(
+    allocator: &A,
     mut current_chunk: NonNull<ChunkFooter>,
     stop_chunk: NonNull<ChunkFooter>,
 ) {
@@ -394,7 +402,10 @@ unsafe fn dealloc_chunks_until_stop(
         );
         let f = current_chunk;
         current_chunk = f.as_ref().prev.get();
-        dealloc(f.as_ref().data.as_ptr(), f.as_ref().layout);
+        allocator.deallocate(
+            NonNull::new_unchecked(f.as_ref().data.as_ptr()),
+            f.as_ref().layout,
+        );
     }
 }
 
@@ -402,7 +413,7 @@ unsafe fn dealloc_chunks_until_stop(
 // chunks until you start allocating from it. But by the time you allocate from
 // it, the returned references to allocations borrow the `Bump` and therefore
 // prevent sending the `Bump` across threads until the borrows end.
-unsafe impl<const MIN_ALIGN: usize> Send for Bump<MIN_ALIGN> {}
+unsafe impl<const MIN_ALIGN: usize, A: Allocator + Send> Send for Bump<MIN_ALIGN, A> {}
 
 #[inline]
 fn is_pointer_aligned_to<T>(pointer: *mut T, align: usize) -> bool {
@@ -532,12 +543,7 @@ fn allocation_size_overflow<T>() -> T {
     panic!("requested allocation size overflowed")
 }
 
-// NB: We don't have constructors as methods on `impl<N> Bump<N>` that return
-// `Self` because then `rustc` can't infer the `N` if it isn't explicitly
-// provided, even though it has a default value. There doesn't seem to be a good
-// workaround, other than putting constructors on the `Bump<DEFAULT>`; even
-// `std` does this same thing with `HashMap`, for example.
-impl Bump<1> {
+impl Bump<1, Global> {
     /// Construct a new arena to bump allocate into.
     ///
     /// ## Example
@@ -547,19 +553,7 @@ impl Bump<1> {
     /// # let _ = bump;
     /// ```
     pub fn new() -> Self {
-        Self::with_capacity(0)
-    }
-
-    /// Attempt to construct a new arena to bump allocate into.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// let bump = bumpalo::Bump::try_new();
-    /// # let _ = bump.unwrap();
-    /// ```
-    pub fn try_new() -> Result<Self, AllocError> {
-        Bump::try_with_capacity(0)
+        BumpBuilder::new().build()
     }
 
     /// Construct a new arena with the specified byte capacity to bump allocate
@@ -576,175 +570,11 @@ impl Bump<1> {
     ///
     /// Panics if allocating the initial capacity fails.
     pub fn with_capacity(capacity: usize) -> Self {
-        Self::try_with_capacity(capacity).unwrap_or_else(|_| oom())
-    }
-
-    /// Attempt to construct a new arena with the specified byte capacity to
-    /// bump allocate into.
-    ///
-    /// Propagates errors when allocating the initial capacity.
-    ///
-    /// ## Example
-    ///
-    /// ```
-    /// # fn _foo() -> Result<(), std::alloc::AllocError> {
-    /// let bump = bumpalo::Bump::try_with_capacity(100)?;
-    /// # let _ = bump;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn try_with_capacity(capacity: usize) -> Result<Self, AllocError> {
-        Self::try_with_min_align_and_capacity(capacity)
+        BumpBuilder::new().capacity(capacity).build()
     }
 }
 
-impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
-    /// Create a new `Bump` that enforces a minimum alignment.
-    ///
-    /// The minimum alignment must be a power of two and no larger than `16`.
-    ///
-    /// Enforcing a minimum alignment can speed up allocation of objects with
-    /// alignment less than or equal to the minimum alignment. This comes at the
-    /// cost of introducing otherwise-unnecessary padding between allocations of
-    /// objects with alignment less than the minimum.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// type BumpAlign8 = bumpalo::Bump<8>;
-    /// let bump = BumpAlign8::with_min_align();
-    /// for x in 0..u8::MAX {
-    ///     let x = bump.emplace().write(x);
-    ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
-    /// }
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics on invalid minimum alignments.
-    //
-    // Because of `rustc`'s poor type inference for default type/const
-    // parameters (see the comment above the `impl Bump` block with no const
-    // `MIN_ALIGN` parameter) and because we don't want to force everyone to
-    // specify a minimum alignment with `Bump::new()` et al, we have a separate
-    // constructor for specifying the minimum alignment.
-    pub fn with_min_align() -> Self {
-        assert!(
-            MIN_ALIGN.is_power_of_two(),
-            "MIN_ALIGN must be a power of two; found {MIN_ALIGN}"
-        );
-        assert!(
-            MIN_ALIGN <= CHUNK_ALIGN,
-            "MIN_ALIGN may not be larger than {CHUNK_ALIGN}; found {MIN_ALIGN}"
-        );
-
-        Bump {
-            current_chunk_footer: Cell::new(EMPTY_CHUNK.get()),
-            allocation_limit: Cell::new(None),
-        }
-    }
-
-    /// Create a new `Bump` that enforces a minimum alignment and starts with
-    /// room for at least `capacity` bytes.
-    ///
-    /// The minimum alignment must be a power of two and no larger than `16`.
-    ///
-    /// Enforcing a minimum alignment can speed up allocation of objects with
-    /// alignment less than or equal to the minimum alignment. This comes at the
-    /// cost of introducing otherwise-unnecessary padding between allocations of
-    /// objects with alignment less than the minimum.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// type BumpAlign8 = bumpalo::Bump<8>;
-    /// let mut bump = BumpAlign8::with_min_align_and_capacity(8 * 100);
-    /// for x in 0..100_u64 {
-    ///     let x = bump.emplace().write(x);
-    ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
-    /// }
-    /// assert_eq!(
-    ///     bump.iter_allocated_chunks().count(), 1,
-    ///     "initial chunk had capacity for all allocations",
-    /// );
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics on invalid minimum alignments.
-    ///
-    /// Panics if allocating the initial capacity fails.
-    pub fn with_min_align_and_capacity(capacity: usize) -> Self {
-        Self::try_with_min_align_and_capacity(capacity).unwrap_or_else(|_| oom())
-    }
-
-    /// Create a new `Bump` that enforces a minimum alignment and starts with
-    /// room for at least `capacity` bytes.
-    ///
-    /// The minimum alignment must be a power of two and no larger than `16`.
-    ///
-    /// Enforcing a minimum alignment can speed up allocation of objects with
-    /// alignment less than or equal to the minimum alignment. This comes at the
-    /// cost of introducing otherwise-unnecessary padding between allocations of
-    /// objects with alignment less than the minimum.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn _foo() -> Result<(), std::alloc::AllocError> {
-    /// type BumpAlign8 = bumpalo::Bump<8>;
-    /// let mut bump = BumpAlign8::try_with_min_align_and_capacity(8 * 100)?;
-    /// for x in 0..100_u64 {
-    ///     let x = bump.emplace().write(x);
-    ///     assert_eq!((x as *mut _ as usize) % 8, 0, "x is aligned to 8");
-    /// }
-    /// assert_eq!(
-    ///     bump.iter_allocated_chunks().count(), 1,
-    ///     "initial chunk had capacity for all allocations",
-    /// );
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics on invalid minimum alignments.
-    ///
-    /// Panics if allocating the initial capacity fails.
-    pub fn try_with_min_align_and_capacity(capacity: usize) -> Result<Self, AllocError> {
-        assert!(
-            MIN_ALIGN.is_power_of_two(),
-            "MIN_ALIGN must be a power of two; found {MIN_ALIGN}"
-        );
-        assert!(
-            MIN_ALIGN <= CHUNK_ALIGN,
-            "MIN_ALIGN may not be larger than {CHUNK_ALIGN}; found {MIN_ALIGN}"
-        );
-
-        if capacity == 0 {
-            return Ok(Bump {
-                current_chunk_footer: Cell::new(EMPTY_CHUNK.get()),
-                allocation_limit: Cell::new(None),
-            });
-        }
-
-        let layout = layout_from_size_align(capacity, MIN_ALIGN)?;
-
-        let chunk_footer = unsafe {
-            Self::new_chunk(
-                Self::new_chunk_memory_details(None, layout).ok_or(AllocError)?,
-                layout,
-                EMPTY_CHUNK.get(),
-            )
-            .ok_or(AllocError)?
-        };
-
-        Ok(Bump {
-            current_chunk_footer: Cell::new(chunk_footer),
-            allocation_limit: Cell::new(None),
-        })
-    }
-
+impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// Get this bump arena's minimum alignment.
     ///
     /// All objects allocated in this arena get aligned to this value.
@@ -752,10 +582,12 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// let bump2 = bumpalo::Bump::<2>::with_min_align();
+    /// extern crate alloc;
+    ///
+    /// let bump2 = bumpalo::BumpBuilder::new().min_align::<2>().build();
     /// assert_eq!(bump2.min_align(), 2);
     ///
-    /// let bump4 = bumpalo::Bump::<4>::with_min_align();
+    /// let bump4 = bumpalo::BumpBuilder::new().min_align::<4>().build();
     /// assert_eq!(bump4.min_align(), 4);
     /// ```
     #[inline]
@@ -886,6 +718,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
         new_chunk_memory_details: NewChunkMemoryDetails,
         requested_layout: Layout,
         prev: NonNull<ChunkFooter>,
+        allocator: &A,
     ) -> Option<NonNull<ChunkFooter>> {
         let NewChunkMemoryDetails {
             new_size_without_footer,
@@ -897,8 +730,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
 
         debug_assert!(size >= requested_layout.size());
 
-        let data = alloc(layout);
-        let data = NonNull::new(data)?;
+        let data = allocator.allocate(layout).ok()?.cast::<u8>();
 
         // The `ChunkFooter` is at the end of the chunk.
         let footer_ptr = data.as_ptr().add(new_size_without_footer);
@@ -986,7 +818,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
 
             // Deallocate all chunks except the current one
             let prev_chunk = cur_chunk.as_ref().prev.replace(EMPTY_CHUNK.get());
-            dealloc_chunk_list(prev_chunk);
+            dealloc_chunk_list(&self.allocator, prev_chunk);
 
             // Reset the bump finger to the end of the chunk.
             debug_assert!(
@@ -1156,7 +988,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
 
             // Drop any chunks that were in between the checkpoint and current
             // chunk.
-            dealloc_chunks_until_stop(prev_chunk, checkpoint.chunk);
+            dealloc_chunks_until_stop(&self.allocator, prev_chunk, checkpoint.chunk);
 
             // Reset the current chunk to the start.
             cur_chunk.as_ref().ptr.set(cur_chunk.cast());
@@ -1192,7 +1024,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(*x, 42);
     /// ```
     #[inline(always)]
-    pub fn emplace<T>(&self) -> Emplace<'_, T, MIN_ALIGN> {
+    pub fn emplace<T>(&self) -> Emplace<'_, T, MIN_ALIGN, A> {
         self.try_emplace().unwrap_or_else(|_| oom())
     }
 
@@ -1214,7 +1046,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// # foo().unwrap();
     /// ```
     #[inline(always)]
-    pub fn try_emplace<T>(&self) -> Result<Emplace<'_, T, MIN_ALIGN>, AllocError> {
+    pub fn try_emplace<T>(&self) -> Result<Emplace<'_, T, MIN_ALIGN, A>, AllocError> {
         let layout = Layout::new::<T>();
         let guard = self.try_alloc_layout_with_rewind(layout)?;
         Ok(unsafe { Emplace::new(guard) })
@@ -1242,7 +1074,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(s, &[1, 2]);
     /// ```
     #[inline(always)]
-    pub fn emplace_slice<T>(&self) -> EmplaceSlice<'_, T, MIN_ALIGN> {
+    pub fn emplace_slice<T>(&self) -> EmplaceSlice<'_, T, MIN_ALIGN, A> {
         self.try_emplace_slice().unwrap_or_else(|_| oom())
     }
 
@@ -1253,7 +1085,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
-    pub fn try_emplace_slice<T>(&self) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocError> {
+    pub fn try_emplace_slice<T>(&self) -> Result<EmplaceSlice<'_, T, MIN_ALIGN, A>, AllocError> {
         self.try_emplace_slice_with_capacity(1)
     }
 
@@ -1276,7 +1108,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn emplace_slice_with_capacity<T>(
         &self,
         capacity: usize,
-    ) -> EmplaceSlice<'_, T, MIN_ALIGN> {
+    ) -> EmplaceSlice<'_, T, MIN_ALIGN, A> {
         self.try_emplace_slice_with_capacity(capacity)
             .unwrap_or_else(|_| oom())
     }
@@ -1291,7 +1123,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn try_emplace_slice_with_capacity<T>(
         &self,
         capacity: usize,
-    ) -> Result<EmplaceSlice<'_, T, MIN_ALIGN>, AllocError> {
+    ) -> Result<EmplaceSlice<'_, T, MIN_ALIGN, A>, AllocError> {
         if mem::size_of::<T>() == 0 {
             let layout = Layout::new::<T>();
             let guard = self.try_alloc_layout_with_rewind(layout)?;
@@ -1318,7 +1150,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(s, "hello");
     /// ```
     #[inline(always)]
-    pub fn emplace_str(&self) -> EmplaceStr<'_, MIN_ALIGN> {
+    pub fn emplace_str(&self) -> EmplaceStr<'_, MIN_ALIGN, A> {
         self.try_emplace_str().unwrap_or_else(|_| oom())
     }
 
@@ -1329,7 +1161,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     ///
     /// Returns an error if the initial allocation fails.
     #[inline(always)]
-    pub fn try_emplace_str(&self) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocError> {
+    pub fn try_emplace_str(&self) -> Result<EmplaceStr<'_, MIN_ALIGN, A>, AllocError> {
         let slice = self.try_emplace_slice::<u8>()?;
         Ok(unsafe { EmplaceStr::new(slice) })
     }
@@ -1349,7 +1181,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// assert_eq!(s, "hello");
     /// ```
     #[inline(always)]
-    pub fn emplace_str_with_capacity(&self, capacity: usize) -> EmplaceStr<'_, MIN_ALIGN> {
+    pub fn emplace_str_with_capacity(&self, capacity: usize) -> EmplaceStr<'_, MIN_ALIGN, A> {
         self.try_emplace_str_with_capacity(capacity)
             .unwrap_or_else(|_| oom())
     }
@@ -1364,7 +1196,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     pub fn try_emplace_str_with_capacity(
         &self,
         capacity: usize,
-    ) -> Result<EmplaceStr<'_, MIN_ALIGN>, AllocError> {
+    ) -> Result<EmplaceStr<'_, MIN_ALIGN, A>, AllocError> {
         let slice = self.try_emplace_slice_with_capacity::<u8>(capacity)?;
         Ok(unsafe { EmplaceStr::new(slice) })
     }
@@ -1504,9 +1336,9 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     /// ## Example
     ///
     /// ```
-    /// use bumpalo::Bump;
+    /// use bumpalo::BumpBuilder;
     ///
-    /// let bump = Bump::with_capacity(100);
+    /// let bump = BumpBuilder::new().capacity(100).build();
     ///
     /// let capacity = bump.chunk_capacity();
     /// assert!(capacity >= 100);
@@ -1559,7 +1391,12 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
                         allocation_limit_remaining,
                         chunk_memory_details,
                     ) {
-                        Self::new_chunk(chunk_memory_details, layout, current_footer)
+                        Self::new_chunk(
+                            chunk_memory_details,
+                            layout,
+                            current_footer,
+                            &self.allocator,
+                        )
                     } else {
                         None
                     }
@@ -1586,7 +1423,7 @@ impl<const MIN_ALIGN: usize> Bump<MIN_ALIGN> {
     fn try_alloc_layout_with_rewind(
         &self,
         layout: Layout,
-    ) -> Result<RewindGuard<'_, MIN_ALIGN>, AllocError> {
+    ) -> Result<RewindGuard<'_, MIN_ALIGN, A>, AllocError> {
         let checkpoint = self.raw_checkpoint();
         let ptr = self.try_alloc_layout(layout)?;
         Ok(unsafe { RewindGuard::new(self, ptr, checkpoint) })
@@ -1997,7 +1834,7 @@ fn oom() -> ! {
 #[cfg(doctest)]
 fn _doctest_only() {}
 
-unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
+unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, A> {
     #[inline]
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         self.try_alloc_layout(layout)
@@ -2009,7 +1846,7 @@ unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
 
     #[inline]
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-        Bump::<MIN_ALIGN>::dealloc(self, ptr, layout)
+        Bump::<MIN_ALIGN, A>::dealloc(self, ptr, layout)
     }
 
     #[inline]
@@ -2019,7 +1856,7 @@ unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        Bump::<MIN_ALIGN>::shrink(self, ptr, old_layout, new_layout)
+        Bump::<MIN_ALIGN, A>::shrink(self, ptr, old_layout, new_layout)
             .map(|p| unsafe {
                 NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(p.as_ptr(), new_layout.size()))
             })
@@ -2033,7 +1870,7 @@ unsafe impl<const MIN_ALIGN: usize> Allocator for Bump<MIN_ALIGN> {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        Bump::<MIN_ALIGN>::grow_internal(self, ptr, old_layout, new_layout)
+        Bump::<MIN_ALIGN, A>::grow_internal(self, ptr, old_layout, new_layout)
             .map(|p| unsafe {
                 NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(p.as_ptr(), new_layout.size()))
             })

@@ -1,5 +1,5 @@
 use crate::check::check;
-use bumpalo::Bump;
+use bumpalo::{Bump, BumpBuilder};
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
 use std::alloc::Allocator;
@@ -226,7 +226,7 @@ fn test_alignment_chunks() -> CheckResult<Vec<usize>> {
     check().run(|sizes: &Vec<usize>| -> Result<(), String> {
         const SUPPORTED_ALIGNMENTS: &[usize] = &[1, 2, 4, 8, 16];
         for &alignment in SUPPORTED_ALIGNMENTS {
-            let mut b = Bump::<1>::with_min_align_and_capacity(513);
+            let mut b = BumpBuilder::new().capacity(513).build();
             let mut sizes = sizes
                 .iter()
                 .map(|&size| (size % 10) * alignment)

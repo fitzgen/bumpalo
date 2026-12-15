@@ -1,5 +1,5 @@
 use super::{oom, AllocError, Bump, RewindGuard};
-use core::alloc::Layout;
+use core::alloc::{Allocator, Layout};
 use core::fmt;
 use core::mem::{self, MaybeUninit};
 use core::ptr::{self, NonNull};
@@ -23,22 +23,22 @@ use core::str;
 /// let x = bump.emplace().write(42u64);
 /// assert_eq!(*x, 42);
 /// ```
-pub struct Emplace<'a, T, const MIN_ALIGN: usize> {
-    guard: RewindGuard<'a, MIN_ALIGN>,
+pub struct Emplace<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
+    guard: RewindGuard<'a, MIN_ALIGN, A>,
     ptr: NonNull<MaybeUninit<T>>,
 }
 
-impl<T, const MIN_ALIGN: usize> fmt::Debug for Emplace<'_, T, MIN_ALIGN> {
+impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for Emplace<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Emplace").field("ptr", &self.ptr).finish()
     }
 }
 
-impl<'a, T, const MIN_ALIGN: usize> Emplace<'a, T, MIN_ALIGN> {
+impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     /// # Safety
     ///
     /// `guard` must wrap a pointer that is valid for `MaybeUninit<T>`.
-    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN>) -> Self {
+    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN, A>) -> Self {
         let ptr = guard.ptr.cast::<MaybeUninit<T>>();
         Self { guard, ptr }
     }
@@ -164,13 +164,13 @@ impl<'a, T, const MIN_ALIGN: usize> Emplace<'a, T, MIN_ALIGN> {
 /// let slice = place.into_mut_slice();
 /// assert_eq!(slice, &[1, 2, 3]);
 /// ```
-pub struct EmplaceSlice<'a, T, const MIN_ALIGN: usize> {
-    inner: Emplace<'a, T, MIN_ALIGN>,
+pub struct EmplaceSlice<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
+    inner: Emplace<'a, T, MIN_ALIGN, A>,
     len: usize,
     capacity: usize,
 }
 
-impl<T, const MIN_ALIGN: usize> fmt::Debug for EmplaceSlice<'_, T, MIN_ALIGN> {
+impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for EmplaceSlice<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EmplaceSlice")
             .field("ptr", &self.base_ptr())
@@ -180,14 +180,14 @@ impl<T, const MIN_ALIGN: usize> fmt::Debug for EmplaceSlice<'_, T, MIN_ALIGN> {
     }
 }
 
-impl<'a, T, const MIN_ALIGN: usize> EmplaceSlice<'a, T, MIN_ALIGN>
+impl<'a, T, const MIN_ALIGN: usize, A: Allocator> EmplaceSlice<'a, T, MIN_ALIGN, A>
 where
     T: Sized,
 {
     /// # Safety
     ///
     /// `guard` must wrap a pointer that is valid for `Layout::array::<T>(capacity)`.
-    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN>, capacity: usize) -> Self {
+    pub(crate) unsafe fn new(guard: RewindGuard<'a, MIN_ALIGN, A>, capacity: usize) -> Self {
         Self {
             inner: Emplace::new(guard),
             len: 0,
@@ -199,7 +199,7 @@ where
         self.inner.ptr.as_ptr().cast::<T>()
     }
 
-    fn bump(&self) -> &'a Bump<MIN_ALIGN> {
+    fn bump(&self) -> &'a Bump<MIN_ALIGN, A> {
         self.inner.guard.bump
     }
 
@@ -1045,12 +1045,12 @@ where
 /// assert_eq!(s, "hello, world!");
 /// ```
 #[derive(Debug)]
-pub struct EmplaceStr<'a, const MIN_ALIGN: usize> {
-    inner: EmplaceSlice<'a, u8, MIN_ALIGN>,
+pub struct EmplaceStr<'a, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::Global> {
+    inner: EmplaceSlice<'a, u8, MIN_ALIGN, A>,
 }
 
-impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
-    pub(crate) unsafe fn new(inner: EmplaceSlice<'a, u8, MIN_ALIGN>) -> Self {
+impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
+    pub(crate) unsafe fn new(inner: EmplaceSlice<'a, u8, MIN_ALIGN, A>) -> Self {
         Self { inner }
     }
 
@@ -1301,7 +1301,7 @@ impl<'a, const MIN_ALIGN: usize> EmplaceStr<'a, MIN_ALIGN> {
     }
 }
 
-impl<const MIN_ALIGN: usize> fmt::Write for EmplaceStr<'_, MIN_ALIGN> {
+impl<const MIN_ALIGN: usize, A: Allocator> fmt::Write for EmplaceStr<'_, MIN_ALIGN, A> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.try_push_str(s).map_err(|_| fmt::Error)
     }

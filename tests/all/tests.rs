@@ -1,4 +1,6 @@
-use bumpalo::Bump;
+extern crate alloc;
+
+use bumpalo::{Bump, BumpBuilder};
 use std::alloc::Layout;
 use std::fmt::Debug;
 use std::mem;
@@ -147,7 +149,7 @@ where
     I: Clone + Iterator<Item = T> + DoubleEndedIterator,
 {
     for &initial_size in &[0, 1, 8, 11, 0x1000, 0x12345] {
-        let mut b = Bump::<1>::with_min_align_and_capacity(initial_size);
+        let mut b = BumpBuilder::new().capacity(initial_size).build();
 
         for v in iter.clone() {
             b.emplace().write(v);
@@ -206,7 +208,7 @@ fn test_reset() {
 #[test]
 fn test_alignment() {
     for &alignment in &[2, 4, 8, 16, 32, 64] {
-        let b = Bump::with_capacity(513);
+        let b = BumpBuilder::new().capacity(513).build();
         let layout = std::alloc::Layout::from_size_align(alignment, alignment).unwrap();
 
         for _ in 0..1024 {
@@ -218,7 +220,7 @@ fn test_alignment() {
 
 #[test]
 fn test_chunk_capacity() {
-    let b = Bump::with_capacity(512);
+    let b = BumpBuilder::new().capacity(512).build();
     let orig_capacity = b.chunk_capacity();
     b.emplace().write(true);
     assert!(b.chunk_capacity() < orig_capacity);
@@ -226,7 +228,7 @@ fn test_chunk_capacity() {
 
 #[test]
 fn miri_stacked_borrows_issue_247() {
-    use bumpalo::core_alloc::boxed::Box;
+    use alloc::boxed::Box;
 
     let bump = Bump::new();
 
@@ -251,7 +253,7 @@ fn test_debug_assert_data_le_bump_ptr_pr_313() {
 
 #[test]
 fn test_debug_assert_ptr_align_pr_313() {
-    let bump = Bump::<16>::with_min_align();
+    let bump = BumpBuilder::new().min_align::<16>().build();
     bump.emplace().write(0u8);
 }
 
@@ -354,7 +356,7 @@ fn emplace_drop_after_intervening_realloc() {
 
 #[test]
 fn emplace_drop_after_intervening_chunk_alloc() {
-    let mut bump = Bump::with_capacity(64);
+    let mut bump = BumpBuilder::new().capacity(64).build();
 
     let initial_chunks = bump.iter_allocated_chunks().count();
 

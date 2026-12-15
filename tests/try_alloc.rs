@@ -1,4 +1,4 @@
-use bumpalo::{AllocOrInitError, Bump};
+use bumpalo::{AllocOrInitError, Bump, BumpBuilder};
 use rand::Rng;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,7 +100,7 @@ fn main() {
                 // We can't query the remaining free space in the current chunk,
                 // so we have to create a new Bump for each test and fill it to
                 // the brink of a new allocation.
-                let bump = Bump::try_new().unwrap();
+                let bump = Bump::new();
 
                 // Bump preallocates space in the initial chunk, so we need to
                 // use up this block prior to the actual test
@@ -121,18 +121,21 @@ fn main() {
     }
 
     let tests = [
-        test!("Bump::try_new fails when global allocator fails", || {
-            GLOBAL_ALLOCATOR.with_alloc_failures(|| {
-                assert!(Bump::try_with_capacity(1).is_err());
-            });
-        }),
+        test!(
+            "BumpBuilder::try_build fails when global allocator fails",
+            || {
+                GLOBAL_ALLOCATOR.with_alloc_failures(|| {
+                    assert!(BumpBuilder::new().capacity(1).try_build().is_err());
+                });
+            }
+        ),
         test!(
             "test try_alloc_layout with and without global allocation failures",
             || {
                 const NUM_TESTS: usize = 5000;
                 const MAX_BYTES_ALLOCATED: usize = 65536;
 
-                let mut bump = Bump::try_new().unwrap();
+                let mut bump = Bump::new();
                 let mut bytes_allocated = bump.chunk_capacity();
 
                 // Bump preallocates space in the initial chunk, so we need to
@@ -156,7 +159,7 @@ fn main() {
                     }
 
                     if bytes_allocated >= MAX_BYTES_ALLOCATED {
-                        bump = GLOBAL_ALLOCATOR.with_successful_allocs(|| Bump::try_new().unwrap());
+                        bump = GLOBAL_ALLOCATOR.with_successful_allocs(Bump::new);
                         bytes_allocated = bump.chunk_capacity();
                     }
                 }
@@ -237,13 +240,13 @@ fn main() {
         test!("test Vec::try_reserve and Vec::try_reserve_exact", || {
             use std::vec::Vec;
 
-            let bump = Bump::try_new().unwrap();
+            let bump = Bump::new();
 
             GLOBAL_ALLOCATOR.with_alloc_failures(|| {
                 let mut vec = Vec::<u8, &Bump>::new_in(&bump);
                 let chunk_cap = bump.chunk_capacity();
 
-                // Will always succeed since this size gets pre-allocated in Bump::try_new()
+                // Will always succeed since this size gets pre-allocated in Bump::new()
                 assert!(vec.try_reserve(chunk_cap).is_ok());
                 assert!(vec.try_reserve_exact(chunk_cap).is_ok());
 
@@ -256,7 +259,7 @@ fn main() {
                 let mut vec = Vec::<u8, &Bump>::new_in(&bump);
                 let chunk_cap = bump.chunk_capacity();
 
-                // Will always succeed since this size gets pre-allocated in Bump::try_new()
+                // Will always succeed since this size gets pre-allocated in Bump::new()
                 assert!(vec.try_reserve(chunk_cap).is_ok());
                 assert!(vec.try_reserve_exact(chunk_cap).is_ok());
 

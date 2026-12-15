@@ -1,5 +1,7 @@
+extern crate alloc;
+
 use crate::check::check;
-use bumpalo::core_alloc::boxed::Box;
+use alloc::boxed::Box;
 use bumpalo::Bump;
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
@@ -75,7 +77,10 @@ fn box_is_send() {
 /// is not `Sync`:
 ///
 /// ```compile_fail
-/// use bumpalo::{core_alloc::boxed::Box, Bump};
+/// extern crate alloc;
+///
+/// use alloc::boxed::Box;
+/// use bumpalo::Bump;
 ///
 /// fn assert_sync<T: Sync>() {}
 ///
@@ -88,7 +93,10 @@ fn box_is_send() {
 /// `Send`:
 ///
 /// ```compile_fail
-/// use bumpalo::{core_alloc::boxed::Box, Bump};
+/// extern crate alloc;
+///
+/// use alloc::boxed::Box;
+/// use bumpalo::Bump;
 ///
 /// fn assert_send<T: Send>() {}
 ///
@@ -98,7 +106,10 @@ fn box_is_send() {
 /// ```
 ///
 /// ```compile_fail
-/// use bumpalo::{core_alloc::boxed::Box, Bump};
+/// extern crate alloc;
+///
+/// use alloc::boxed::Box;
+/// use bumpalo::Bump;
 ///
 /// fn assert_sync<T: Sync>() {}
 ///

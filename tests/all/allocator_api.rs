@@ -1,5 +1,5 @@
 use crate::check::check;
-use bumpalo::Bump;
+use bumpalo::{Bump, BumpBuilder};
 use mutatis::check::CheckResult;
 use mutatis::Mutate;
 use std::alloc::{AllocError, Allocator, Layout};
@@ -7,6 +7,105 @@ use std::cmp;
 use std::ptr;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+struct LimitedAllocator {
+    limit: usize,
+    live: Arc<AtomicUsize>,
+}
+
+impl LimitedAllocator {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            live: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn live(&self) -> usize {
+        self.live.load(Relaxed)
+    }
+}
+
+unsafe impl Allocator for LimitedAllocator {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        let size = layout.size();
+        let mut live = self.live.load(Relaxed);
+        loop {
+            let Some(new_live) = live.checked_add(size) else {
+                return Err(AllocError);
+            };
+            if new_live > self.limit {
+                return Err(AllocError);
+            }
+            match self
+                .live
+                .compare_exchange_weak(live, new_live, Relaxed, Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => live = actual,
+            }
+        }
+
+        match std::alloc::Global.allocate(layout) {
+            Ok(ptr) => Ok(ptr),
+            Err(error) => {
+                self.live.fetch_sub(size, Relaxed);
+                Err(error)
+            }
+        }
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.live.fetch_sub(layout.size(), Relaxed);
+        std::alloc::Global.deallocate(ptr, layout);
+    }
+}
+
+#[test]
+fn bump_can_use_a_limited_inner_allocator() {
+    let allocator = LimitedAllocator::new(8 * 1024);
+    let live = allocator.clone();
+    let bump = BumpBuilder::new_in(allocator).build();
+    let layout = Layout::from_size_align(1024, 1).unwrap();
+
+    let mut allocations = Vec::new();
+    while let Ok(ptr) = bump.try_alloc_layout(layout) {
+        allocations.push(ptr);
+    }
+
+    assert!(!allocations.is_empty());
+    assert!(live.live() <= live.limit);
+    drop(allocations);
+    drop(bump);
+    assert_eq!(live.live(), 0);
+}
+
+#[test]
+fn bump_builder_configures_initial_capacity() {
+    const CAPACITY: usize = 1024;
+
+    let bump = BumpBuilder::new().capacity(CAPACITY).build();
+
+    assert!(bump.chunk_capacity() >= CAPACITY);
+}
+
+#[test]
+fn bump_builder_initial_allocation_can_fail() {
+    const LIMIT: usize = 1024;
+    const CAPACITY: usize = LIMIT * 2;
+
+    let allocator = LimitedAllocator::new(LIMIT);
+    let live = allocator.clone();
+    let result = BumpBuilder::new()
+        .capacity(CAPACITY)
+        .allocator(allocator)
+        .try_build();
+
+    assert!(result.is_err());
+    assert_eq!(live.live(), 0);
+}
 
 const MAX_SEQUENCE_OPS: usize = 64;
 const MAX_SEQUENCE_STEP: usize = 128;
@@ -200,7 +299,7 @@ fn allocator_api_push_a_bunch_of_items() {
 #[test]
 fn allocator_reallocation_behaviors() {
     const CAPACITY: usize = 4096;
-    let mut bump = Bump::<1>::with_min_align_and_capacity(CAPACITY);
+    let mut bump = BumpBuilder::new().capacity(CAPACITY).build();
 
     let layout = Layout::from_size_align(100, 1).unwrap();
     let p = bump.allocate(layout).unwrap().cast::<u8>();
