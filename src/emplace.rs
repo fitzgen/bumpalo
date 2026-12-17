@@ -40,7 +40,7 @@ impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for Emplace<'_, T, MIN_
 
 impl<'a, T, const MIN_ALIGN: usize, A: Allocator> Emplace<'a, T, MIN_ALIGN, A> {
     pub(crate) fn new(bump: &'a Bump<MIN_ALIGN, A>) -> Result<Self, AllocError> {
-        let ptr = bump.try_alloc_layout(Layout::new::<T>())?;
+        let ptr = bump.allocate(Layout::new::<T>())?.cast::<u8>();
         // Safety: `ptr` was just allocated with the layout of `T` from `bump`.
         let inner = unsafe { Box::from_raw_in(ptr.cast::<MaybeUninit<T>>().as_ptr(), bump) };
         Ok(Self { inner })
@@ -236,7 +236,7 @@ where
                 capacity,
             )
         };
-        let ptr = bump.try_alloc_layout(layout)?;
+        let ptr = bump.allocate(layout)?.cast::<u8>();
         Ok(unsafe { Self::from_raw(bump, ptr, capacity) })
     }
 
