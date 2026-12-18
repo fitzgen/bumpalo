@@ -1,6 +1,6 @@
 use bumpalo::{AllocOrInitError, Bump};
 use rand::Rng;
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{Allocator as AllocatorTrait, GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A custom allocator that wraps the system allocator, but lets us force
@@ -91,7 +91,7 @@ fn main() {
     }
 
     fn test_static_size_alloc(assert_alloc_ok: fn(bump: &Bump), assert_alloc_err: fn(bump: &Bump)) {
-        // Unlike with `try_alloc_layout`, it's not that easy to test a variety
+        // Unlike with `Allocator::allocate`, it's not that easy to test a variety
         // of size/capacity combinations here.
         // Since nothing in Bump is really random, and we have to start fresh
         // each time, just checking each case once is enough.
@@ -105,7 +105,7 @@ fn main() {
                 // Bump preallocates space in the initial chunk, so we need to
                 // use up this block prior to the actual test
                 let layout = Layout::from_size_align(bump.chunk_capacity(), 1).unwrap();
-                assert!(bump.try_alloc_layout(layout).is_ok());
+                assert!(bump.allocate(layout).is_ok());
 
                 bump
             });
@@ -130,7 +130,7 @@ fn main() {
             }
         ),
         test!(
-            "test try_alloc_layout with and without global allocation failures",
+            "test Allocator::allocate with and without global allocation failures",
             || {
                 const NUM_TESTS: usize = 5000;
                 const MAX_BYTES_ALLOCATED: usize = 65536;
@@ -141,7 +141,7 @@ fn main() {
                 // Bump preallocates space in the initial chunk, so we need to
                 // use up this block prior to the actual test
                 let layout = Layout::from_size_align(bump.chunk_capacity(), 1).unwrap();
-                assert!(bump.try_alloc_layout(layout).is_ok());
+                assert!(bump.allocate(layout).is_ok());
 
                 let mut rng = rand::thread_rng();
 
@@ -152,9 +152,9 @@ fn main() {
 
                     let layout = Layout::from_size_align(bump.chunk_capacity() + 1, 1).unwrap();
                     if GLOBAL_ALLOCATOR.is_returning_null() {
-                        assert!(bump.try_alloc_layout(layout).is_err());
+                        assert!(bump.allocate(layout).is_err());
                     } else {
-                        assert!(bump.try_alloc_layout(layout).is_ok());
+                        assert!(bump.allocate(layout).is_ok());
                         bytes_allocated += bump.chunk_capacity();
                     }
 

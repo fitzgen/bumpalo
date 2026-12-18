@@ -244,7 +244,7 @@ fn test_alignment_chunks() -> CheckResult<Vec<usize>> {
 
             for &size in &sizes {
                 let layout = std::alloc::Layout::from_size_align(size, alignment).unwrap();
-                let ptr = b.alloc_layout(layout).as_ptr() as *const u8 as usize;
+                let ptr = b.allocate(layout).unwrap().as_ptr() as *const u8 as usize;
                 assert_eq!(ptr % alignment, 0);
             }
 
@@ -358,7 +358,7 @@ fn limit_is_never_exceeded() -> CheckResult<usize> {
         //    allocations succeed
         let layout = std::alloc::Layout::array::<u8>(limit / 16).unwrap();
         for _ in 0..32 {
-            let _ = bump.try_alloc_layout(layout);
+            let _ = bump.allocate(layout);
         }
 
         if bump.allocated_bytes() <= limit {
@@ -442,7 +442,8 @@ fn layout_allocation_sequences_preserve_alignment_and_containment(
             match *op {
                 LayoutAllocatorOp::Alloc { size, align_log2 } => {
                     let layout = arbitrary_small_layout(size, align_log2);
-                    if let Ok(ptr) = bump.try_alloc_layout(layout) {
+                    if let Ok(ptr) = bump.allocate(layout) {
+                        let ptr = ptr.cast::<u8>();
                         assert_eq!(ptr.as_ptr() as usize % layout.align(), 0);
                         let range = (ptr.as_ptr() as usize, ptr.as_ptr() as usize + layout.size());
                         for other in &live_allocs {

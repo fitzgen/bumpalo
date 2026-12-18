@@ -176,7 +176,11 @@ impl<E: Display> Display for AllocOrInitError<E> {
 /// assert_eq!(bump.allocation_limit(), None);
 /// bump.set_allocation_limit(Some(0));
 ///
-/// assert!(bump.try_alloc_layout(std::alloc::Layout::new::<u8>()).is_err());
+/// assert!(std::alloc::Allocator::allocate(
+///     &bump,
+///     std::alloc::Layout::new::<u8>()
+/// )
+/// .is_err());
 ///
 /// bump.set_allocation_limit(Some(6));
 /// assert_eq!(bump.allocation_limit(), Some(6));
@@ -574,7 +578,11 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// bump.set_allocation_limit(Some(0));
     ///
-    /// assert!(bump.try_alloc_layout(std::alloc::Layout::new::<u8>()).is_err());
+    /// assert!(std::alloc::Allocator::allocate(
+    ///     &bump,
+    ///     std::alloc::Layout::new::<u8>()
+    /// )
+    /// .is_err());
     /// ```
     pub fn set_allocation_limit(&self, limit: Option<usize>) {
         self.allocation_limit.set(limit);
@@ -1152,39 +1160,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         EmplaceStr::new(self, capacity)
     }
 
-    /// Allocate space for an object with the given `Layout`.
-    ///
-    /// The returned pointer points at uninitialized memory, and should be
-    /// initialized with
-    /// [`std::ptr::write`](https://doc.rust-lang.org/std/ptr/fn.write.html).
-    ///
-    /// # Panics
-    ///
-    /// Panics if reserving space matching `layout` fails.
-    #[inline(always)]
-    pub fn alloc_layout(&self, layout: Layout) -> NonNull<u8> {
-        self.try_alloc_layout(layout).unwrap_or_else(|_| oom())
-    }
-
-    /// Attempts to allocate space for an object with the given `Layout` or else returns
-    /// an `Err`.
-    ///
-    /// The returned pointer points at uninitialized memory, and should be
-    /// initialized with
-    /// [`std::ptr::write`](https://doc.rust-lang.org/std/ptr/fn.write.html).
-    ///
-    /// # Errors
-    ///
-    /// Errors if reserving space matching `layout` fails.
-    #[inline(always)]
-    pub fn try_alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, AllocError> {
-        if let Some(p) = self.try_alloc_layout_fast(layout) {
-            Ok(p)
-        } else {
-            self.alloc_layout_slow(layout).ok_or(AllocError)
-        }
-    }
-
     #[inline(always)]
     fn try_alloc_layout_fast(&self, layout: Layout) -> Option<NonNull<u8>> {
         // ZSTs must not touch the footer: the current chunk may be the shared
@@ -1574,7 +1549,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             return if is_pointer_aligned_to(ptr.as_ptr(), new_layout.align()) {
                 Ok(ptr)
             } else {
-                let new_ptr = self.try_alloc_layout(new_layout)?;
+                let new_ptr = self.allocate(new_layout)?.cast();
 
                 // We know that these regions are nonoverlapping because
                 // `new_ptr` is a fresh allocation.
@@ -1681,7 +1656,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         }
 
         // Fallback: do a fresh allocation and copy the existing data into it.
-        let new_ptr = self.try_alloc_layout(new_layout)?;
+        let new_ptr = self.allocate(new_layout)?.cast();
         ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), old_size);
         Ok(new_ptr)
     }
@@ -1777,11 +1752,14 @@ fn _doctest_only() {}
 unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, A> {
     #[inline]
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        self.try_alloc_layout(layout)
-            .map(|p| unsafe {
-                NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(p.as_ptr(), layout.size()))
-            })
-            .map_err(|_| AllocError)
+        let ptr = if let Some(p) = self.try_alloc_layout_fast(layout) {
+            p
+        } else {
+            self.alloc_layout_slow(layout).ok_or(AllocError)?
+        };
+        Ok(unsafe {
+            NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(ptr.as_ptr(), layout.size()))
+        })
     }
 
     #[inline]

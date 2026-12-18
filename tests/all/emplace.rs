@@ -6,7 +6,7 @@ use mutatis::check::CheckResult;
 use mutatis::mutators as m;
 use mutatis::Result as MutatisResult;
 use mutatis::{Candidates, Context, DefaultMutate, Generate, Mutate};
-use std::alloc::Layout;
+use std::alloc::{Allocator, Layout};
 use std::cell::Cell;
 use std::iter::repeat;
 use std::mem;
@@ -637,7 +637,7 @@ fn zero_length_slice_allocations_do_not_consume_space() {
     let b = Bump::new();
     let u8_layout = Layout::new::<u8>();
 
-    let ptr1 = b.alloc_layout(u8_layout);
+    let ptr1 = b.allocate(u8_layout).unwrap().cast::<u8>();
 
     struct MyZeroSizedType;
 
@@ -656,7 +656,7 @@ fn zero_length_slice_allocations_do_not_consume_space() {
         .write_iter(repeat(42u64).take(0));
     assert_eq!(ptr2.as_ptr() as usize % mem::align_of::<u64>(), 0);
 
-    let ptr3 = b.alloc_layout(u8_layout);
+    let ptr3 = b.allocate(u8_layout).unwrap().cast::<u8>();
     assert_eq!(
         ptr1.as_ptr() as usize,
         (ptr3.as_ptr() as usize) + b.min_align().max(u8_layout.align()),

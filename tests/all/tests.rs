@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use bumpalo::Bump;
-use std::alloc::Layout;
+use std::alloc::{Allocator, Layout};
 use std::fmt::Debug;
 use std::mem;
 use std::ptr::NonNull;
@@ -93,7 +93,7 @@ fn oom_instead_of_bump_pointer_overflow() {
     };
 
     // This should panic.
-    bump.alloc_layout(layout);
+    bump.allocate(layout).expect("out of memory");
 }
 
 #[test]
@@ -101,11 +101,13 @@ fn force_new_chunk_fits_well() {
     let b = Bump::new();
 
     // Use the first chunk for something
-    b.alloc_layout(Layout::from_size_align(1, 1).unwrap());
+    b.allocate(Layout::from_size_align(1, 1).unwrap()).unwrap();
 
     // Next force allocation of some new chunks.
-    b.alloc_layout(Layout::from_size_align(100_001, 1).unwrap());
-    b.alloc_layout(Layout::from_size_align(100_003, 1).unwrap());
+    b.allocate(Layout::from_size_align(100_001, 1).unwrap())
+        .unwrap();
+    b.allocate(Layout::from_size_align(100_003, 1).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -114,7 +116,8 @@ fn alloc_with_strong_alignment() {
 
     // 64 is probably the strongest alignment we'll see in practice
     // e.g. AVX-512 types, or cache line padding optimizations
-    b.alloc_layout(Layout::from_size_align(4096, 64).unwrap());
+    b.allocate(Layout::from_size_align(4096, 64).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -141,7 +144,7 @@ fn alloc_slice_clone() {
 fn small_size_and_large_align() {
     let b = Bump::new();
     let layout = std::alloc::Layout::from_size_align(1, 0x1000).unwrap();
-    b.alloc_layout(layout);
+    b.allocate(layout).unwrap();
 }
 
 fn with_capacity_helper<I, T>(iter: I)
@@ -213,7 +216,7 @@ fn test_alignment() {
         let layout = std::alloc::Layout::from_size_align(alignment, alignment).unwrap();
 
         for _ in 0..1024 {
-            let ptr = b.alloc_layout(layout).as_ptr();
+            let ptr = b.allocate(layout).unwrap().as_ptr();
             assert_eq!(ptr as *const u8 as usize % alignment, 0);
         }
     }
@@ -249,7 +252,8 @@ fn bump_is_send() {
 fn test_debug_assert_data_le_bump_ptr_pr_313() {
     let bump = Bump::new();
     bump.set_allocation_limit(Some(1));
-    bump.alloc_layout(Layout::from_size_align(0, 16).unwrap());
+    bump.allocate(Layout::from_size_align(0, 16).unwrap())
+        .unwrap();
 }
 
 #[test]

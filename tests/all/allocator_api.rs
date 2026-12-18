@@ -71,7 +71,7 @@ fn bump_can_use_a_limited_inner_allocator() {
     let layout = Layout::from_size_align(1024, 1).unwrap();
 
     let mut allocations = Vec::new();
-    while let Ok(ptr) = bump.try_alloc_layout(layout) {
+    while let Ok(ptr) = bump.allocate(layout) {
         allocations.push(ptr);
     }
 
