@@ -102,12 +102,15 @@ fn live_bytes(allocs: &[Vec<u8>]) -> Vec<u8> {
 fn assert_chunk_views_match(bump: &mut Bump, live_allocs: &[Vec<u8>]) {
     // Safety: We hold `&mut Bump`, so no allocations can occur while the raw
     // iterator is alive and the iterator cannot be invalidated.
-    let raw_chunks: Vec<(_, _)> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
+    let raw_chunks: Vec<NonNull<[u8]>> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
     let chunks: Vec<&[_]> = bump.iter_allocated_chunks().collect();
     assert_eq!(raw_chunks.len(), chunks.len());
-    for ((ptr, size), chunk) in raw_chunks.into_iter().zip(chunks.iter().copied()) {
-        assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-        assert_eq!(size, chunk.len());
+    for (region, chunk) in raw_chunks.into_iter().zip(chunks.iter().copied()) {
+        assert_eq!(
+            region.cast::<u8>().as_ptr() as *const _,
+            chunk.as_ptr() as *const _
+        );
+        assert_eq!(region.len(), chunk.len());
     }
 
     let actual_bytes: Vec<u8> = bump
@@ -127,17 +130,21 @@ fn assert_chunk_views_match(bump: &mut Bump, live_allocs: &[Vec<u8>]) {
 fn assert_layout_allocations_match(bump: &mut Bump, live_allocs: &[(usize, usize)]) {
     // Safety: We hold `&mut Bump`, so no allocations can occur while the raw
     // iterator is alive and the iterator cannot be invalidated.
-    let raw_chunks: Vec<(_, _)> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
+    let raw_chunks: Vec<NonNull<[u8]>> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
     let chunks: Vec<&[_]> = bump.iter_allocated_chunks().collect();
     assert_eq!(raw_chunks.len(), chunks.len());
-    for ((ptr, size), chunk) in raw_chunks.iter().copied().zip(chunks.iter().copied()) {
-        assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-        assert_eq!(size, chunk.len());
+    for (region, chunk) in raw_chunks.iter().copied().zip(chunks.iter().copied()) {
+        assert_eq!(
+            region.cast::<u8>().as_ptr() as *const _,
+            chunk.as_ptr() as *const _
+        );
+        assert_eq!(region.len(), chunk.len());
     }
 
     for (i, alloc) in live_allocs.iter().enumerate() {
-        assert!(raw_chunks.iter().any(|&(ptr, size)| {
-            let chunk = (ptr as usize, ptr as usize + size);
+        assert!(raw_chunks.iter().any(|region| {
+            let ptr = region.cast::<u8>().as_ptr() as usize;
+            let chunk = (ptr, ptr + region.len());
             contains(chunk, *alloc)
         }));
         for other in &live_allocs[i + 1..] {
@@ -310,11 +317,11 @@ fn all_allocations_in_a_chunk() -> CheckResult<Vec<BigValue>> {
             .copied()
             .map(|val| &*std::boxed::Box::leak(b.emplace().write(val)))
             .collect();
-        let chunks: Vec<(*mut u8, usize)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
+        let chunks: Vec<NonNull<[u8]>> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         for alloc in allocated.into_iter() {
-            assert!(chunks.iter().any(|&(ptr, size)| {
-                let ptr = ptr as usize;
-                let chunk = (ptr, ptr + size);
+            assert!(chunks.iter().any(|region| {
+                let ptr = region.cast::<u8>().as_ptr() as usize;
+                let chunk = (ptr, ptr + region.len());
                 contains(chunk, range(alloc))
             }));
         }
@@ -329,12 +336,15 @@ fn chunks_and_raw_chunks_are_same() -> CheckResult<Vec<BigValue>> {
         for val in values.iter().copied() {
             std::boxed::Box::leak(b.emplace().write(val));
         }
-        let raw_chunks: Vec<(_, _)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
+        let raw_chunks: Vec<NonNull<[u8]>> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         let chunks: Vec<&[_]> = b.iter_allocated_chunks().collect();
         assert_eq!(raw_chunks.len(), chunks.len());
-        for ((ptr, size), chunk) in raw_chunks.into_iter().zip(chunks) {
-            assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-            assert_eq!(size, chunk.len());
+        for (region, chunk) in raw_chunks.into_iter().zip(chunks) {
+            assert_eq!(
+                region.cast::<u8>().as_ptr() as *const _,
+                chunk.as_ptr() as *const _
+            );
+            assert_eq!(region.len(), chunk.len());
         }
         Ok(())
     })

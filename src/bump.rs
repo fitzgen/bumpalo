@@ -971,7 +971,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         }
     }
 
-    /// Returns an iterator over raw pointers to chunks of allocated memory that
+    /// Returns an iterator over raw slices of chunks of allocated memory that
     /// this arena has bump allocated into.
     ///
     /// This is an unsafe version of [`iter_allocated_chunks()`](Bump::iter_allocated_chunks),

@@ -213,15 +213,19 @@ impl ChunkFooter {
         Some(aligned_ptr)
     }
 
-    // Returns the start and length of the currently allocated region of this
-    // chunk.
-    pub(crate) fn as_raw_parts(&self) -> (*const u8, usize) {
-        let data = self.data().as_ptr() as *const u8;
-        let ptr = self.bump_ptr().as_ptr() as *const u8;
-        debug_assert!(data <= ptr);
-        debug_assert!(ptr <= self as *const ChunkFooter as *const u8);
-        let len = unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr) as usize };
-        (ptr, len)
+    /// Returns this chunk's currently allocated region as a raw slice.
+    ///
+    /// The region can contain uninitialized padding, so callers must not turn
+    /// it into a reference without separately establishing that all bytes are
+    /// initialized and that the required aliasing guarantees hold.
+    pub(crate) fn allocated_region(&self) -> NonNull<[u8]> {
+        let data = self.data().as_ptr();
+        let ptr = self.bump_ptr();
+        debug_assert!(data <= ptr.as_ptr());
+        debug_assert!((ptr.as_ptr() as *const u8) <= self as *const ChunkFooter as *const u8);
+        let len =
+            unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr.as_ptr()) as usize };
+        NonNull::slice_from_raw_parts(ptr, len)
     }
 
     /// Is this chunk the last empty chunk?
@@ -456,8 +460,9 @@ impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
 
     fn next(&mut self) -> Option<Self::Item> {
         unsafe {
-            let (ptr, len) = self.raw.next()?;
-            let slice = slice::from_raw_parts(ptr as *const mem::MaybeUninit<u8>, len);
+            let region = self.raw.next()?;
+            let ptr = region.cast::<u8>().as_ptr() as *const mem::MaybeUninit<u8>;
+            let slice = slice::from_raw_parts(ptr, region.len());
             Some(slice)
         }
     }
@@ -465,8 +470,8 @@ impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
 
 impl<'a, const MIN_ALIGN: usize> iter::FusedIterator for ChunkIter<'a, MIN_ALIGN> {}
 
-/// An iterator over raw pointers to chunks of allocated memory that this
-/// arena has bump allocated into.
+/// An iterator over raw slices of chunks of allocated memory that this arena
+/// has bump allocated into.
 ///
 /// See [`ChunkIter`] for details regarding the returned chunks.
 ///
@@ -483,18 +488,18 @@ pub struct ChunkRawIter<'a, const MIN_ALIGN: usize = 1> {
 }
 
 impl<const MIN_ALIGN: usize> Iterator for ChunkRawIter<'_, MIN_ALIGN> {
-    type Item = (*mut u8, usize);
+    type Item = NonNull<[u8]>;
 
     #[inline]
-    fn next(&mut self) -> Option<(*mut u8, usize)> {
+    fn next(&mut self) -> Option<NonNull<[u8]>> {
         unsafe {
             let foot = self.footer.as_ref();
             if foot.is_empty() {
                 return None;
             }
-            let (ptr, len) = foot.as_raw_parts();
+            let region = foot.allocated_region();
             self.footer = foot.previous();
-            Some((ptr as *mut u8, len))
+            Some(region)
         }
     }
 }
