@@ -1,4 +1,6 @@
-use super::{layout_from_size_align, oom, Bump, CHUNK_ALIGN, EMPTY_CHUNK};
+use crate::chunk::{CHUNK_ALIGN, EMPTY_CHUNK};
+use crate::utils::{layout_from_size_align, oom};
+use crate::Bump;
 use alloc::alloc::{AllocError, Allocator, Global};
 use core::cell::Cell;
 
