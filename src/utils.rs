@@ -72,6 +72,7 @@ pub(crate) fn layout_from_size_align(size: usize, align: usize) -> Result<Layout
 
 #[inline(never)]
 #[cold]
-pub(crate) fn oom() -> ! {
-    panic!("out of memory")
+#[cfg(feature = "emplace")]
+pub(crate) fn layout_size_overflow() -> ! {
+    panic!("layout size overflowed")
 }

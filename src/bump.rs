@@ -1,3 +1,7 @@
+#[cfg(feature = "emplace")]
+use crate::utils::layout_size_overflow;
+#[cfg(feature = "emplace")]
+use alloc::alloc::handle_alloc_error;
 use alloc::alloc::{Allocator, Global, Layout};
 use core::cell::Cell;
 use core::cmp::{max, Ordering};
@@ -13,7 +17,7 @@ use crate::chunk::{
     NewChunkMemoryDetails, DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER, EMPTY_CHUNK, FOOTER_SIZE,
 };
 use crate::utils::{
-    dangling_for_align, is_pointer_aligned_to, layout_from_size_align, oom, round_down_to,
+    dangling_for_align, is_pointer_aligned_to, layout_from_size_align, round_down_to,
     round_mut_ptr_down_to, round_mut_ptr_up_to_unchecked, round_up_to, unchecked_next_multiple_of,
 };
 use crate::BumpBuilder;
@@ -238,13 +242,14 @@ impl Bump<1, Global> {
     ///
     /// ```
     /// let bump = bumpalo::Bump::with_capacity(100);
-    /// # let _ = bump;
+    /// assert!(bump.chunk_capacity() >= 100);
     /// ```
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if allocating the initial capacity fails. Use a [`BumpBuilder`]
-    /// and [`try_build`][BumpBuilder::try_build] to handle initial-capacity
+    /// Calls [`alloc::alloc::handle_alloc_error`] if allocating the initial
+    /// capacity fails. Use a [`BumpBuilder`] and
+    /// [`try_build`][BumpBuilder::try_build] to handle initial-capacity
     /// allocation failures.
     pub fn with_capacity(capacity: usize) -> Self {
         Bump::builder().capacity(capacity).build()
@@ -573,9 +578,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// the builder is dropped without being finalized, its allocation is
     /// deallocated when possible.
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if reserving space for `T` fails.
+    /// Calls [`alloc::alloc::handle_alloc_error`] if reserving space for `T`
+    /// fails.
     ///
     /// ## Example
     ///
@@ -587,7 +593,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     #[inline(always)]
     #[cfg(feature = "emplace")]
     pub fn emplace<T>(&self) -> Emplace<'_, T, MIN_ALIGN, A> {
-        self.try_emplace().unwrap_or_else(|_| oom())
+        self.try_emplace()
+            .unwrap_or_else(|_| handle_alloc_error(Layout::new::<T>()))
     }
 
     /// Try to allocate space for a `T` and return an [`Emplace`] builder.
@@ -620,9 +627,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// [`emplace_slice_with_capacity`](Bump::emplace_slice_with_capacity) to
     /// pre-size the allocation when the final length is known.
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if the initial allocation fails.
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the initial allocation
+    /// fails.
     ///
     /// ## Example
     ///
@@ -637,7 +645,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     #[inline(always)]
     #[cfg(feature = "emplace")]
     pub fn emplace_slice<T>(&self) -> EmplaceSlice<'_, T, MIN_ALIGN, A> {
-        self.try_emplace_slice().unwrap_or_else(|_| oom())
+        self.try_emplace_slice()
+            .unwrap_or_else(|_| handle_alloc_error(Layout::array::<T>(1).unwrap()))
     }
 
     /// Try to allocate space for a `[T]` slice and return an
@@ -655,9 +664,13 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// Allocate space for a `[T]` slice with the given `capacity` and return
     /// an [`EmplaceSlice`] builder.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the allocation fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if the allocation fails.
+    /// Panics if the requested capacity overflows.
     ///
     /// ## Example
     ///
@@ -674,7 +687,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         capacity: usize,
     ) -> EmplaceSlice<'_, T, MIN_ALIGN, A> {
         self.try_emplace_slice_with_capacity(capacity)
-            .unwrap_or_else(|_| oom())
+            .unwrap_or_else(|_| match Layout::array::<T>(capacity) {
+                Ok(layout) => handle_alloc_error(layout),
+                Err(_) => layout_size_overflow(),
+            })
     }
 
     /// Try to allocate space for a `[T]` slice with the given `capacity` and
@@ -694,9 +710,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
     /// Allocate space for a string and return an [`EmplaceStr`] builder.
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if the initial allocation fails.
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the initial allocation
+    /// fails.
     ///
     /// ## Example
     ///
@@ -710,7 +727,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     #[inline(always)]
     #[cfg(feature = "emplace")]
     pub fn emplace_str(&self) -> EmplaceStr<'_, MIN_ALIGN, A> {
-        self.try_emplace_str().unwrap_or_else(|_| oom())
+        self.try_emplace_str()
+            .unwrap_or_else(|_| handle_alloc_error(Layout::new::<u8>()))
     }
 
     /// Try to allocate space for a string and return an [`EmplaceStr`]
@@ -728,9 +746,9 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// Allocate space for a string with the given byte `capacity` and return
     /// an [`EmplaceStr`] builder.
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if the allocation fails.
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the allocation fails.
     ///
     /// ## Example
     ///
@@ -743,7 +761,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     #[cfg(feature = "emplace")]
     pub fn emplace_str_with_capacity(&self, capacity: usize) -> EmplaceStr<'_, MIN_ALIGN, A> {
         self.try_emplace_str_with_capacity(capacity)
-            .unwrap_or_else(|_| oom())
+            .unwrap_or_else(|_| handle_alloc_error(Layout::array::<u8>(capacity).unwrap()))
     }
 
     /// Try to allocate space for a string with the given byte `capacity` and
