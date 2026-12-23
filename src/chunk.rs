@@ -95,8 +95,8 @@ impl ChunkFooter {
     }
 
     #[inline]
-    pub(crate) fn replace_previous(&self, previous: NonNull<ChunkFooter>) -> NonNull<ChunkFooter> {
-        self.prev.replace(previous)
+    pub(crate) fn take_previous(&self) -> NonNull<ChunkFooter> {
+        self.prev.replace(EMPTY_CHUNK.get())
     }
 
     #[inline]
@@ -112,11 +112,6 @@ impl ChunkFooter {
     #[inline]
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.allocated_bytes
-    }
-
-    #[inline]
-    pub(crate) fn set_allocated_bytes(&mut self, allocated_bytes: usize) {
-        self.allocated_bytes = allocated_bytes;
     }
 
     /// Try to allocate from this chunk's remaining bump space.
@@ -231,6 +226,41 @@ impl ChunkFooter {
     /// Is this chunk the last empty chunk?
     pub(crate) fn is_empty(&self) -> bool {
         ptr::eq(self, EMPTY_CHUNK.get().as_ptr())
+    }
+
+    /// Reset a chunk footer after retaining it for reuse.
+    ///
+    /// # Safety
+    ///
+    /// `footer` must point to a live, initialized footer that is exclusively
+    /// accessible for the duration of this operation.
+    #[inline]
+    pub(crate) unsafe fn reset_for_reuse(mut footer: NonNull<ChunkFooter>) {
+        let footer_ref = footer.as_ref();
+        footer_ref.ptr.set(footer.cast());
+        let allocated_bytes = footer_ref.layout.size() - FOOTER_SIZE;
+        footer.as_mut().allocated_bytes = allocated_bytes;
+    }
+
+    /// Reset a chunk footer to a retained previous footer.
+    ///
+    /// # Safety
+    ///
+    /// `footer` and `previous` must point to distinct live, initialized footers.
+    /// `footer` must be exclusively accessible for the duration of this operation,
+    /// and `previous` must remain live and accessible while its accounting is read.
+    #[inline]
+    pub(crate) unsafe fn reset_to_previous(
+        mut footer: NonNull<ChunkFooter>,
+        previous: NonNull<ChunkFooter>,
+    ) {
+        let allocated_bytes = {
+            let footer_ref = footer.as_ref();
+            footer_ref.prev.set(previous);
+            footer_ref.ptr.set(footer.cast());
+            footer_ref.layout.size() - FOOTER_SIZE + previous.as_ref().allocated_bytes
+        };
+        footer.as_mut().allocated_bytes = allocated_bytes;
     }
 }
 

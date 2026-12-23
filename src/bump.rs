@@ -14,7 +14,7 @@ use alloc::alloc::AllocError;
 
 use crate::chunk::{
     dealloc_chunk_list, dealloc_chunks_until_stop, new_chunk, ChunkFooter, ChunkIter, ChunkRawIter,
-    NewChunkMemoryDetails, DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER, EMPTY_CHUNK, FOOTER_SIZE,
+    NewChunkMemoryDetails, DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER, FOOTER_SIZE,
 };
 use crate::utils::{
     dangling_for_align, is_pointer_aligned_to, layout_from_size_align, round_down_to,
@@ -378,22 +378,18 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 return;
             }
 
-            let mut cur_chunk = self.current_chunk_footer.get();
+            let cur_chunk = self.current_chunk_footer.get();
 
             // Deallocate all chunks except the current one
-            let prev_chunk = cur_chunk.as_ref().replace_previous(EMPTY_CHUNK.get());
+            let prev_chunk = cur_chunk.as_ref().take_previous();
             dealloc_chunk_list(&self.allocator, prev_chunk);
 
-            // Reset the bump finger to the end of the chunk.
+            // Reset the current chunk for reuse.
             debug_assert!(
                 is_pointer_aligned_to(cur_chunk.as_ptr(), MIN_ALIGN),
                 "bump pointer {cur_chunk:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
             );
-            cur_chunk.as_ref().set_bump_ptr(cur_chunk.cast());
-
-            // Reset the allocated size of the chunk.
-            let allocated_bytes = cur_chunk.as_ref().layout().size() - FOOTER_SIZE;
-            cur_chunk.as_mut().set_allocated_bytes(allocated_bytes);
+            ChunkFooter::reset_for_reuse(cur_chunk);
 
             debug_assert!(
                 self.current_chunk_footer
@@ -504,7 +500,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     /// //     assert_eq!(*a, 'a');
     /// ```
     pub unsafe fn reset_to_raw_checkpoint(&self, checkpoint: RawCheckpoint) {
-        let mut cur_chunk = self.current_chunk_footer.get();
+        let cur_chunk = self.current_chunk_footer.get();
 
         // We have never allocated a chunk, so there is nothing to reset, and
         // we must not write to the shared `EMPTY_CHUNK`.
@@ -548,21 +544,14 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         } else {
             // Replace the previous chunk pointer with the one in the
             // checkpoint.
-            let prev_chunk = cur_chunk.as_ref().replace_previous(checkpoint.chunk);
+            let prev_chunk = cur_chunk.as_ref().previous();
 
             // Drop any chunks that were in between the checkpoint and current
             // chunk.
             dealloc_chunks_until_stop(&self.allocator, prev_chunk, checkpoint.chunk);
 
-            // Reset the current chunk's bump finger to the end of the chunk,
-            // i.e. the start of the chunk footer.
-            cur_chunk.as_ref().set_bump_ptr(cur_chunk.cast());
-
-            // Recalculate allocated bytes for the current chunk in case there
-            // were chunks freed.
-            let allocated_bytes = cur_chunk.as_ref().layout().size() - FOOTER_SIZE
-                + cur_chunk.as_ref().previous().as_ref().allocated_bytes();
-            cur_chunk.as_mut().set_allocated_bytes(allocated_bytes);
+            // Reset the current chunk's state in case chunks were freed.
+            ChunkFooter::reset_to_previous(cur_chunk, checkpoint.chunk);
 
             debug_assert_eq!(
                 self.current_chunk_footer.get().as_ref().bump_ptr(),
