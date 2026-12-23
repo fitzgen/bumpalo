@@ -7,7 +7,7 @@ use core::ptr::{self, NonNull};
 use core::slice;
 
 use crate::bump::Bump;
-use crate::utils::round_up_to;
+use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
 
 #[repr(C)]
 #[repr(align(16))]
@@ -167,9 +167,75 @@ pub(crate) const DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER: usize = FIRST_ALLOCATION_GOA
 /// allocation.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NewChunkMemoryDetails {
-    pub(crate) new_size_without_footer: usize,
-    pub(crate) align: usize,
-    pub(crate) size: usize,
+    new_size_without_footer: usize,
+    align: usize,
+    size: usize,
+}
+
+/// Allocate a new chunk and return its initialized footer.
+///
+/// If given, `layouts` is a tuple of the current chunk size and the
+/// layout of the allocation request that triggered us to fall back to
+/// allocating a new chunk of memory.
+pub(crate) unsafe fn new_chunk<const MIN_ALIGN: usize, A: Allocator>(
+    new_chunk_memory_details: NewChunkMemoryDetails,
+    requested_layout: Layout,
+    prev: NonNull<ChunkFooter>,
+    allocator: &A,
+) -> Option<NonNull<ChunkFooter>> {
+    let NewChunkMemoryDetails {
+        new_size_without_footer,
+        align,
+        size,
+    } = new_chunk_memory_details;
+
+    let layout = layout_from_size_align(size, align).ok()?;
+
+    debug_assert!(size >= requested_layout.size());
+
+    let data = allocator.allocate(layout).ok()?.cast::<u8>();
+
+    // The `ChunkFooter` is at the end of the chunk.
+    let footer_ptr = data.as_ptr().add(new_size_without_footer);
+    debug_assert_eq!((data.as_ptr() as usize) % align, 0);
+    debug_assert_eq!(footer_ptr as usize % CHUNK_ALIGN, 0);
+    let footer_ptr = footer_ptr as *mut ChunkFooter;
+
+    // The bump pointer is initialized to the end of the range we will bump
+    // out of, rounded down to the minimum alignment. It is the
+    // `NewChunkMemoryDetails` constructor's responsibility to ensure that
+    // even after this rounding we have enough non-zero capacity in the
+    // chunk.
+    let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
+    debug_assert_eq!(ptr as usize % MIN_ALIGN, 0);
+    debug_assert!(
+        data.as_ptr() <= ptr,
+        "bump pointer {ptr:#p} should still be greater than or equal to the \
+         start of the bump chunk {data:#p}"
+    );
+    debug_assert_eq!(
+        (ptr as usize) - (data.as_ptr() as usize),
+        new_size_without_footer
+    );
+
+    let ptr = Cell::new(NonNull::new_unchecked(ptr));
+
+    // The `allocated_bytes` of a new chunk counts the total size
+    // of the chunks, not how much of the chunks are used.
+    let allocated_bytes = prev.as_ref().allocated_bytes + new_size_without_footer;
+
+    ptr::write(
+        footer_ptr,
+        ChunkFooter {
+            data,
+            layout,
+            prev: Cell::new(prev),
+            ptr,
+            allocated_bytes,
+        },
+    );
+
+    Some(NonNull::new_unchecked(footer_ptr))
 }
 
 impl NewChunkMemoryDetails {
