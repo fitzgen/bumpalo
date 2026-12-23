@@ -172,6 +172,16 @@ pub(crate) struct NewChunkMemoryDetails {
     pub(crate) size: usize,
 }
 
+impl NewChunkMemoryDetails {
+    /// Whether a request to allocate a new chunk with a given size for a given
+    /// requested layout will fit under the allocation limit set on a `Bump`.
+    pub(crate) fn fits_under_limit(&self, allocation_limit_remaining: Option<usize>) -> bool {
+        allocation_limit_remaining
+            .map(|allocation_limit_left| allocation_limit_left >= self.new_size_without_footer)
+            .unwrap_or(true)
+    }
+}
+
 /// An iterator over each chunk of allocated memory that
 /// an arena has bump allocated into.
 ///

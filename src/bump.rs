@@ -330,19 +330,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         })
     }
 
-    /// Whether a request to allocate a new chunk with a given size for a given
-    /// requested layout will fit under the allocation limit set on a `Bump`.
-    fn chunk_fits_under_limit(
-        allocation_limit_remaining: Option<usize>,
-        new_chunk_memory_details: NewChunkMemoryDetails,
-    ) -> bool {
-        allocation_limit_remaining
-            .map(|allocation_limit_left| {
-                allocation_limit_left >= new_chunk_memory_details.new_size_without_footer
-            })
-            .unwrap_or(true)
-    }
-
     /// Determine the memory details including final size, alignment and final
     /// size without footer for a new chunk that would be allocated to fulfill
     /// an allocation request.
@@ -1041,10 +1028,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
             let new_footer = chunk_memory_details
                 .filter_map(|chunk_memory_details| {
-                    if Self::chunk_fits_under_limit(
-                        allocation_limit_remaining,
-                        chunk_memory_details,
-                    ) {
+                    if chunk_memory_details.fits_under_limit(allocation_limit_remaining) {
                         Self::new_chunk(
                             chunk_memory_details,
                             layout,
