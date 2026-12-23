@@ -746,7 +746,7 @@ fn emplace_slice_drop_panic_drops_elements() {
 }
 
 #[test]
-#[should_panic(expected = "out of memory")]
+#[should_panic(expected = "layout size overflowed")]
 fn emplace_slice_capacity_overflow() {
     let b = Bump::new();
 

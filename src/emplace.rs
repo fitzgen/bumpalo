@@ -1,4 +1,6 @@
-use super::{oom, AllocError, Bump};
+use crate::utils::layout_size_overflow;
+use crate::Bump;
+use alloc::alloc::{handle_alloc_error, AllocError};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::alloc::{Allocator, Layout};
@@ -613,9 +615,14 @@ where
 
     /// Reserve capacity for at least `additional` more elements.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the allocation cannot be
+    /// grown.
+    ///
     /// ## Panics
     ///
-    /// Panics if the allocation cannot be grown.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -627,7 +634,14 @@ where
     /// ```
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
-        self.try_reserve(additional).unwrap_or_else(|_| oom())
+        self.try_reserve(additional).unwrap_or_else(|_| {
+            let requested_len = self
+                .vec
+                .len()
+                .checked_add(additional)
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<T>(requested_len).unwrap())
+        })
     }
 
     /// Try to reserve capacity for at least `additional` more elements.
@@ -657,9 +671,14 @@ where
 
     /// Reserve capacity for exactly `additional` more elements.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the allocation cannot be
+    /// grown.
+    ///
     /// ## Panics
     ///
-    /// Panics if the allocation cannot be grown.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -671,7 +690,14 @@ where
     /// ```
     #[inline]
     pub fn reserve_exact(&mut self, additional: usize) {
-        self.try_reserve_exact(additional).unwrap_or_else(|_| oom())
+        self.try_reserve_exact(additional).unwrap_or_else(|_| {
+            let requested_len = self
+                .vec
+                .len()
+                .checked_add(additional)
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<T>(requested_len).unwrap())
+        })
     }
 
     /// Try to reserve capacity for exactly `additional` more elements.
@@ -701,9 +727,14 @@ where
 
     /// Push an element onto this place, growing if necessary.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if the place is at capacity
+    /// and growing the allocation fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if the place is at capacity and growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -716,7 +747,14 @@ where
     /// ```
     #[inline]
     pub fn push(&mut self, element: T) {
-        self.try_push(element).unwrap_or_else(|_| oom())
+        self.try_push(element).unwrap_or_else(|_| {
+            let requested_len = self
+                .vec
+                .len()
+                .checked_add(1)
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<T>(requested_len).unwrap())
+        })
     }
 
     /// Try to push an element, growing if necessary.
@@ -745,9 +783,14 @@ where
 
     /// Extend this place with elements from an iterator, growing as needed.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -799,9 +842,14 @@ where
 
     /// Extend this place by cloning elements from a slice.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -816,7 +864,14 @@ where
     where
         T: Clone,
     {
-        self.try_extend_from_slice(src).unwrap_or_else(|_| oom())
+        self.try_extend_from_slice(src).unwrap_or_else(|_| {
+            let requested_len = self
+                .vec
+                .len()
+                .checked_add(src.len())
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<T>(requested_len).unwrap())
+        })
     }
 
     /// Try to extend this place by cloning elements from a slice.
@@ -849,9 +904,14 @@ where
 
     /// Consume an iterator, push all elements, shrink to fit, and finalize.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -900,9 +960,14 @@ where
 
     /// Clone a slice into this place, growing if necessary, and finalize.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -917,7 +982,13 @@ where
     where
         T: Clone,
     {
-        self.try_clone_slice(from).unwrap_or_else(|_| oom())
+        let len = self.vec.len();
+        self.try_clone_slice(from).unwrap_or_else(|_| {
+            let requested_len = len
+                .checked_add(from.len())
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<T>(requested_len).unwrap())
+        })
     }
 
     /// Try to clone a slice into this place, growing if necessary, and
@@ -1072,9 +1143,14 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
 
     /// Append a string slice to this place.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -1091,7 +1167,13 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// ```
     #[inline]
     pub fn push_str(&mut self, s: &str) {
-        self.try_push_str(s).unwrap_or_else(|_| oom())
+        self.try_push_str(s).unwrap_or_else(|_| {
+            let requested_len = self
+                .len()
+                .checked_add(s.len())
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<u8>(requested_len).unwrap())
+        })
     }
 
     /// Try to append a string slice to this place.
@@ -1124,9 +1206,14 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
 
     /// Append a character to this place.
     ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
+    ///
     /// ## Panics
     ///
-    /// Panics if growing the allocation fails.
+    /// Panics if constructing the allocation [`Layout`] fails or overflows.
     ///
     /// ## Example
     ///
@@ -1139,7 +1226,13 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
     /// ```
     #[inline]
     pub fn push(&mut self, c: char) {
-        self.try_push(c).unwrap_or_else(|_| oom())
+        self.try_push(c).unwrap_or_else(|_| {
+            let requested_len = self
+                .len()
+                .checked_add(c.len_utf8())
+                .unwrap_or_else(|| layout_size_overflow());
+            handle_alloc_error(Layout::array::<u8>(requested_len).unwrap())
+        })
     }
 
     /// Try to append a character to this place.
@@ -1170,9 +1263,10 @@ impl<'a, const MIN_ALIGN: usize, A: Allocator> EmplaceStr<'a, MIN_ALIGN, A> {
 
     /// Write a string into this place and finalize.
     ///
-    /// ## Panics
+    /// ## Allocation Failure
     ///
-    /// Panics if growing the allocation fails.
+    /// Calls [`alloc::alloc::handle_alloc_error`] if growing the allocation
+    /// fails.
     ///
     /// ## Example
     ///

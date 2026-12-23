@@ -1,0 +1,403 @@
+use alloc::alloc::{Allocator, Layout};
+use core::cell::Cell;
+use core::iter;
+use core::marker::PhantomData;
+use core::mem;
+use core::ptr::{self, NonNull};
+use core::slice;
+
+use crate::bump::Bump;
+use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
+
+#[repr(C)]
+#[repr(align(16))]
+#[derive(Debug)]
+pub(crate) struct ChunkFooter {
+    // Pointer to the start of this chunk allocation. This footer is always at
+    // the end of the chunk.
+    pub(crate) data: NonNull<u8>,
+
+    // The layout of this chunk's allocation.
+    pub(crate) layout: Layout,
+
+    // Link to the previous chunk.
+    //
+    // Note that the last node in the `prev` linked list is the canonical empty
+    // chunk, whose `prev` link points to itself.
+    pub(crate) prev: Cell<NonNull<ChunkFooter>>,
+
+    // Bump allocation finger that is always in the range `self.data..=self`.
+    pub(crate) ptr: Cell<NonNull<u8>>,
+
+    // The bytes allocated in all chunks so far, the canonical empty chunk has
+    // a size of 0 and for all other chunks, `allocated_bytes` will be
+    // the allocated_bytes of the current chunk plus the allocated bytes
+    // of the `prev` chunk.
+    pub(crate) allocated_bytes: usize,
+}
+
+/// A wrapper type for the canonical, statically allocated empty chunk.
+///
+/// For the canonical empty chunk to be `static`, its type must be `Sync`, which
+/// is the purpose of this wrapper type. This is safe because the empty chunk is
+/// immutable and never actually modified.
+#[repr(transparent)]
+pub(crate) struct EmptyChunkFooter(ChunkFooter);
+
+unsafe impl Sync for EmptyChunkFooter {}
+
+pub(crate) static EMPTY_CHUNK: EmptyChunkFooter = EmptyChunkFooter(ChunkFooter {
+    // This chunk is empty (except the foot itself).
+    layout: Layout::new::<ChunkFooter>(),
+
+    // The start of the (empty) allocatable region for this chunk is itself.
+    data: unsafe { NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8) },
+
+    // The end of the (empty) allocatable region for this chunk is also itself.
+    ptr: Cell::new(unsafe {
+        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8)
+    }),
+
+    // Invariant: the last chunk footer in all `ChunkFooter::prev` linked lists
+    // is the empty chunk footer, whose `prev` points to itself.
+    prev: Cell::new(unsafe {
+        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut ChunkFooter)
+    }),
+
+    // Empty chunks count as 0 allocated bytes in an arena.
+    allocated_bytes: 0,
+});
+
+impl EmptyChunkFooter {
+    pub(crate) fn get(&'static self) -> NonNull<ChunkFooter> {
+        NonNull::from(&self.0)
+    }
+}
+
+impl ChunkFooter {
+    // Returns the start and length of the currently allocated region of this
+    // chunk.
+    pub(crate) fn as_raw_parts(&self) -> (*const u8, usize) {
+        let data = self.data.as_ptr() as *const u8;
+        let ptr = self.ptr.get().as_ptr() as *const u8;
+        debug_assert!(data <= ptr);
+        debug_assert!(ptr <= self as *const ChunkFooter as *const u8);
+        let len = unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr) as usize };
+        (ptr, len)
+    }
+
+    /// Is this chunk the last empty chunk?
+    pub(crate) fn is_empty(&self) -> bool {
+        ptr::eq(self, EMPTY_CHUNK.get().as_ptr())
+    }
+}
+
+/// Deallocate the full chunk list.
+#[inline]
+pub(crate) unsafe fn dealloc_chunk_list<A: Allocator>(allocator: &A, chunk: NonNull<ChunkFooter>) {
+    dealloc_chunks_until_stop(allocator, chunk, EMPTY_CHUNK.get());
+}
+
+/// Keep deallocating chunks until we get to `stop_chunk`, which is retained.
+#[inline]
+pub(crate) unsafe fn dealloc_chunks_until_stop<A: Allocator>(
+    allocator: &A,
+    mut current_chunk: NonNull<ChunkFooter>,
+    stop_chunk: NonNull<ChunkFooter>,
+) {
+    while current_chunk != stop_chunk {
+        assert!(
+            !current_chunk.as_ref().is_empty(),
+            "Hit the empty chunk while deallocating chunks! This indicates an invalid \
+             `Bump::reset_to_raw_checkpoint` invocation."
+        );
+        let f = current_chunk;
+        current_chunk = f.as_ref().prev.get();
+        allocator.deallocate(
+            NonNull::new_unchecked(f.as_ref().data.as_ptr()),
+            f.as_ref().layout,
+        );
+    }
+}
+
+// The typical page size these days.
+//
+// Note that we don't need to exactly match page size for correctness, and it is
+// okay if this is smaller than the real page size in practice. It isn't worth
+// the portability concerns and lack of const propagation that dynamically
+// looking up the actual page size implies.
+pub(crate) const TYPICAL_PAGE_SIZE: usize = 0x1000;
+
+// We only support alignments of up to 16 bytes for iter_allocated_chunks.
+const SUPPORTED_ITER_ALIGNMENT: usize = 16;
+pub(crate) const CHUNK_ALIGN: usize = SUPPORTED_ITER_ALIGNMENT;
+pub(crate) const FOOTER_SIZE: usize = mem::size_of::<ChunkFooter>();
+
+// Assert that `ChunkFooter` is at the supported alignment. This will give a
+// compile time error if it is not the case
+const _FOOTER_ALIGN_ASSERTION: () = {
+    assert!(mem::align_of::<ChunkFooter>() == CHUNK_ALIGN);
+};
+
+// Maximum typical overhead per allocation imposed by allocators.
+const MALLOC_OVERHEAD: usize = 16;
+
+// This is the overhead from malloc, footer and alignment. For instance, if
+// we want to request a chunk of memory that has at least X bytes usable for
+// allocations (where X is aligned to CHUNK_ALIGN), then we expect that the
+// after adding a footer, malloc overhead and alignment, the chunk of memory
+// the allocator actually sets aside for us is X+OVERHEAD rounded up to the
+// nearest suitable size boundary.
+pub(crate) const OVERHEAD: usize = match round_up_to(MALLOC_OVERHEAD + FOOTER_SIZE, CHUNK_ALIGN) {
+    Some(x) => x,
+    None => panic!(),
+};
+
+// The target size of our first allocation, including our overhead. The
+// available bump capacity will be smaller.
+const FIRST_ALLOCATION_GOAL: usize = 1 << 9;
+
+// The actual size of the first allocation is going to be a bit smaller than the
+// goal. We need to make room for the footer, and we also need take the
+// alignment into account. We're trying to avoid this kind of situation:
+// https://blog.mozilla.org/nnethercote/2011/08/05/clownshoes-available-in-sizes-2101-and-up/
+pub(crate) const DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER: usize = FIRST_ALLOCATION_GOAL - OVERHEAD;
+
+/// The memory size and alignment details for a potential new chunk
+/// allocation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewChunkMemoryDetails {
+    new_size_without_footer: usize,
+    align: usize,
+    size: usize,
+}
+
+/// Allocate a new chunk and return its initialized footer.
+///
+/// If given, `layouts` is a tuple of the current chunk size and the
+/// layout of the allocation request that triggered us to fall back to
+/// allocating a new chunk of memory.
+pub(crate) unsafe fn new_chunk<const MIN_ALIGN: usize, A: Allocator>(
+    new_chunk_memory_details: NewChunkMemoryDetails,
+    requested_layout: Layout,
+    prev: NonNull<ChunkFooter>,
+    allocator: &A,
+) -> Option<NonNull<ChunkFooter>> {
+    let NewChunkMemoryDetails {
+        new_size_without_footer,
+        align,
+        size,
+    } = new_chunk_memory_details;
+
+    let layout = layout_from_size_align(size, align).ok()?;
+
+    debug_assert!(size >= requested_layout.size());
+
+    let data = allocator.allocate(layout).ok()?.cast::<u8>();
+
+    // The `ChunkFooter` is at the end of the chunk.
+    let footer_ptr = data.as_ptr().add(new_size_without_footer);
+    debug_assert_eq!((data.as_ptr() as usize) % align, 0);
+    debug_assert_eq!(footer_ptr as usize % CHUNK_ALIGN, 0);
+    let footer_ptr = footer_ptr as *mut ChunkFooter;
+
+    // The bump pointer is initialized to the end of the range we will bump
+    // out of, rounded down to the minimum alignment. It is the
+    // `NewChunkMemoryDetails` constructor's responsibility to ensure that
+    // even after this rounding we have enough non-zero capacity in the
+    // chunk.
+    let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
+    debug_assert_eq!(ptr as usize % MIN_ALIGN, 0);
+    debug_assert!(
+        data.as_ptr() <= ptr,
+        "bump pointer {ptr:#p} should still be greater than or equal to the \
+         start of the bump chunk {data:#p}"
+    );
+    debug_assert_eq!(
+        (ptr as usize) - (data.as_ptr() as usize),
+        new_size_without_footer
+    );
+
+    let ptr = Cell::new(NonNull::new_unchecked(ptr));
+
+    // The `allocated_bytes` of a new chunk counts the total size
+    // of the chunks, not how much of the chunks are used.
+    let allocated_bytes = prev.as_ref().allocated_bytes + new_size_without_footer;
+
+    ptr::write(
+        footer_ptr,
+        ChunkFooter {
+            data,
+            layout,
+            prev: Cell::new(prev),
+            ptr,
+            allocated_bytes,
+        },
+    );
+
+    Some(NonNull::new_unchecked(footer_ptr))
+}
+
+impl NewChunkMemoryDetails {
+    /// Determine the memory details including final size, alignment and final
+    /// size without footer for a new chunk that would be allocated to fulfill
+    /// an allocation request.
+    pub(crate) fn new<const MIN_ALIGN: usize>(
+        new_size_without_footer: Option<usize>,
+        requested_layout: Layout,
+    ) -> Option<NewChunkMemoryDetails> {
+        // We must have `CHUNK_ALIGN` or better alignment...
+        let align = CHUNK_ALIGN
+            // and we have to have at least our configured minimum alignment...
+            .max(MIN_ALIGN)
+            // and make sure we satisfy the requested allocation's alignment.
+            .max(requested_layout.align());
+
+        let mut new_size_without_footer =
+            new_size_without_footer.unwrap_or(DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER);
+
+        let requested_size = round_up_to(requested_layout.size(), align)
+            .unwrap_or_else(crate::utils::allocation_size_overflow);
+        new_size_without_footer = new_size_without_footer.max(requested_size);
+
+        // We want our allocations to play nice with the memory allocator, and
+        // waste as little memory as possible. For small allocations, this means
+        // that the entire allocation including the chunk footer and mallocs
+        // internal overhead is as close to a power of two as we can go without
+        // going over. For larger allocations, we only need to get close to a
+        // page boundary without going over.
+        if new_size_without_footer < TYPICAL_PAGE_SIZE {
+            new_size_without_footer =
+                (new_size_without_footer + OVERHEAD).next_power_of_two() - OVERHEAD;
+        } else {
+            new_size_without_footer =
+                round_up_to(new_size_without_footer + OVERHEAD, TYPICAL_PAGE_SIZE)? - OVERHEAD;
+        }
+
+        debug_assert_eq!(align % CHUNK_ALIGN, 0);
+        debug_assert_eq!(new_size_without_footer % CHUNK_ALIGN, 0);
+        let size = new_size_without_footer
+            .checked_add(FOOTER_SIZE)
+            .unwrap_or_else(crate::utils::allocation_size_overflow);
+
+        Some(NewChunkMemoryDetails {
+            new_size_without_footer,
+            size,
+            align,
+        })
+    }
+
+    /// Whether a request to allocate a new chunk with a given size for a given
+    /// requested layout will fit under the allocation limit set on a `Bump`.
+    pub(crate) fn fits_under_limit(&self, allocation_limit_remaining: Option<usize>) -> bool {
+        allocation_limit_remaining
+            .map(|allocation_limit_left| allocation_limit_left >= self.new_size_without_footer)
+            .unwrap_or(true)
+    }
+}
+
+/// An iterator over each chunk of allocated memory that
+/// an arena has bump allocated into.
+///
+/// The chunks are returned ordered by allocation time, with the most recently
+/// allocated chunk being returned first.
+///
+/// The values inside each chunk are also ordered by allocation time, with the most
+/// recent allocation being earlier in the slice.
+///
+/// This struct is created by the [`iter_allocated_chunks`] method on
+/// [`Bump`]. See that function for a safety description regarding reading from the returned items.
+///
+/// [`Bump`]: struct.Bump.html
+/// [`iter_allocated_chunks`]: struct.Bump.html#method.iter_allocated_chunks
+#[derive(Debug)]
+pub struct ChunkIter<'a, const MIN_ALIGN: usize = 1> {
+    pub(crate) raw: ChunkRawIter<'a, MIN_ALIGN>,
+    pub(crate) bump: PhantomData<&'a mut Bump>,
+}
+
+impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
+    type Item = &'a [mem::MaybeUninit<u8>];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        unsafe {
+            let (ptr, len) = self.raw.next()?;
+            let slice = slice::from_raw_parts(ptr as *const mem::MaybeUninit<u8>, len);
+            Some(slice)
+        }
+    }
+}
+
+impl<'a, const MIN_ALIGN: usize> iter::FusedIterator for ChunkIter<'a, MIN_ALIGN> {}
+
+/// An iterator over raw pointers to chunks of allocated memory that this
+/// arena has bump allocated into.
+///
+/// See [`ChunkIter`] for details regarding the returned chunks.
+///
+/// This struct is created by the [`iter_allocated_chunks_raw`] method on
+/// [`Bump`]. See that function for a safety description regarding reading from
+/// the returned items.
+///
+/// [`Bump`]: struct.Bump.html
+/// [`iter_allocated_chunks_raw`]: struct.Bump.html#method.iter_allocated_chunks_raw
+#[derive(Debug)]
+pub struct ChunkRawIter<'a, const MIN_ALIGN: usize = 1> {
+    pub(crate) footer: NonNull<ChunkFooter>,
+    pub(crate) bump: PhantomData<&'a Bump<MIN_ALIGN>>,
+}
+
+impl<const MIN_ALIGN: usize> Iterator for ChunkRawIter<'_, MIN_ALIGN> {
+    type Item = (*mut u8, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<(*mut u8, usize)> {
+        unsafe {
+            let foot = self.footer.as_ref();
+            if foot.is_empty() {
+                return None;
+            }
+            let (ptr, len) = foot.as_raw_parts();
+            self.footer = foot.prev.get();
+            Some((ptr as *mut u8, len))
+        }
+    }
+}
+
+impl<const MIN_ALIGN: usize> iter::FusedIterator for ChunkRawIter<'_, MIN_ALIGN> {}
+
+// NB: Only tests which require private types, fields, or methods should be in
+// here. Anything that can just be tested via public API surface should be in
+// `bumpalo/tests/all/*`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Uses private type `ChunkFooter`.
+    #[test]
+    // Assertion relies on 64-bit layout assumptions
+    #[cfg(target_pointer_width = "64")]
+    fn chunk_footer_is_five_words() {
+        assert_eq!(mem::size_of::<ChunkFooter>(), mem::size_of::<usize>() * 6);
+    }
+
+    // Uses private `DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER` and `FOOTER_SIZE`.
+    #[test]
+    fn allocated_bytes() {
+        let mut b = Bump::with_capacity(1);
+
+        assert_eq!(b.allocated_bytes(), DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER);
+        assert_eq!(
+            b.allocated_bytes_including_metadata(),
+            DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER + FOOTER_SIZE
+        );
+
+        b.reset();
+
+        assert_eq!(b.allocated_bytes(), DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER);
+        assert_eq!(
+            b.allocated_bytes_including_metadata(),
+            DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER + FOOTER_SIZE
+        );
+    }
+}

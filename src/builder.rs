@@ -1,5 +1,7 @@
-use super::{layout_from_size_align, oom, Bump, CHUNK_ALIGN, EMPTY_CHUNK};
-use alloc::alloc::{AllocError, Allocator, Global};
+use crate::chunk::{new_chunk, NewChunkMemoryDetails, CHUNK_ALIGN, EMPTY_CHUNK};
+use crate::utils::layout_from_size_align;
+use crate::Bump;
+use alloc::alloc::{handle_alloc_error, AllocError, Allocator, Global, Layout};
 use core::cell::Cell;
 
 /// A builder for constructing a [`Bump`] and configuring its inner allocator,
@@ -87,10 +89,21 @@ impl<A: Allocator, const MIN_ALIGN: usize> BumpBuilder<A, MIN_ALIGN> {
         self
     }
 
-    /// Construct a bump arena, panicking if its initial allocation fails.
+    /// Construct a bump arena, ignoring allocation failures.
+    ///
+    /// ## Allocation Failure
+    ///
+    /// Calls [`handle_alloc_error`] if the initial allocation fails.
+    ///
+    /// ## Panics
+    ///
+    /// Panics if constructing a [`Layout`] for the initial allocation fails.
     #[inline]
     pub fn build(self) -> Bump<MIN_ALIGN, A> {
-        self.try_build().unwrap_or_else(|_| oom())
+        let capacity = self.capacity;
+        self.try_build().unwrap_or_else(|_| {
+            handle_alloc_error(Layout::from_size_align(capacity, MIN_ALIGN).unwrap())
+        })
     }
 
     /// Construct a bump arena, or return an allocation error if allocating its
@@ -116,8 +129,8 @@ impl<A: Allocator, const MIN_ALIGN: usize> BumpBuilder<A, MIN_ALIGN> {
 
         let layout = layout_from_size_align(self.capacity, MIN_ALIGN)?;
         let chunk_footer = unsafe {
-            Bump::<MIN_ALIGN, A>::new_chunk(
-                Bump::<MIN_ALIGN, A>::new_chunk_memory_details(None, layout).ok_or(AllocError)?,
+            new_chunk::<MIN_ALIGN, A>(
+                NewChunkMemoryDetails::new::<MIN_ALIGN>(None, layout).ok_or(AllocError)?,
                 layout,
                 EMPTY_CHUNK.get(),
                 &self.allocator,
