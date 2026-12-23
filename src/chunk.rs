@@ -15,25 +15,25 @@ use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
 pub(crate) struct ChunkFooter {
     // Pointer to the start of this chunk allocation. This footer is always at
     // the end of the chunk.
-    pub(crate) data: NonNull<u8>,
+    data: NonNull<u8>,
 
     // The layout of this chunk's allocation.
-    pub(crate) layout: Layout,
+    layout: Layout,
 
     // Link to the previous chunk.
     //
     // Note that the last node in the `prev` linked list is the canonical empty
     // chunk, whose `prev` link points to itself.
-    pub(crate) prev: Cell<NonNull<ChunkFooter>>,
+    prev: Cell<NonNull<ChunkFooter>>,
 
     // Bump allocation finger that is always in the range `self.data..=self`.
-    pub(crate) ptr: Cell<NonNull<u8>>,
+    ptr: Cell<NonNull<u8>>,
 
     // The bytes allocated in all chunks so far, the canonical empty chunk has
     // a size of 0 and for all other chunks, `allocated_bytes` will be
     // the allocated_bytes of the current chunk plus the allocated bytes
     // of the `prev` chunk.
-    pub(crate) allocated_bytes: usize,
+    allocated_bytes: usize,
 }
 
 /// A wrapper type for the canonical, statically allocated empty chunk.
@@ -75,11 +75,51 @@ impl EmptyChunkFooter {
 }
 
 impl ChunkFooter {
+    #[inline]
+    pub(crate) fn data(&self) -> NonNull<u8> {
+        self.data
+    }
+
+    #[inline]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    #[inline]
+    pub(crate) fn previous(&self) -> NonNull<ChunkFooter> {
+        self.prev.get()
+    }
+
+    #[inline]
+    pub(crate) fn replace_previous(&self, previous: NonNull<ChunkFooter>) -> NonNull<ChunkFooter> {
+        self.prev.replace(previous)
+    }
+
+    #[inline]
+    pub(crate) fn bump_ptr(&self) -> NonNull<u8> {
+        self.ptr.get()
+    }
+
+    #[inline]
+    pub(crate) fn set_bump_ptr(&self, ptr: NonNull<u8>) {
+        self.ptr.set(ptr);
+    }
+
+    #[inline]
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes
+    }
+
+    #[inline]
+    pub(crate) fn set_allocated_bytes(&mut self, allocated_bytes: usize) {
+        self.allocated_bytes = allocated_bytes;
+    }
+
     // Returns the start and length of the currently allocated region of this
     // chunk.
     pub(crate) fn as_raw_parts(&self) -> (*const u8, usize) {
-        let data = self.data.as_ptr() as *const u8;
-        let ptr = self.ptr.get().as_ptr() as *const u8;
+        let data = self.data().as_ptr() as *const u8;
+        let ptr = self.bump_ptr().as_ptr() as *const u8;
         debug_assert!(data <= ptr);
         debug_assert!(ptr <= self as *const ChunkFooter as *const u8);
         let len = unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr) as usize };
@@ -112,11 +152,8 @@ pub(crate) unsafe fn dealloc_chunks_until_stop<A: Allocator>(
              `Bump::reset_to_raw_checkpoint` invocation."
         );
         let f = current_chunk;
-        current_chunk = f.as_ref().prev.get();
-        allocator.deallocate(
-            NonNull::new_unchecked(f.as_ref().data.as_ptr()),
-            f.as_ref().layout,
-        );
+        current_chunk = f.as_ref().previous();
+        allocator.deallocate(f.as_ref().data(), f.as_ref().layout());
     }
 }
 
@@ -222,7 +259,7 @@ pub(crate) unsafe fn new_chunk<const MIN_ALIGN: usize, A: Allocator>(
 
     // The `allocated_bytes` of a new chunk counts the total size
     // of the chunks, not how much of the chunks are used.
-    let allocated_bytes = prev.as_ref().allocated_bytes + new_size_without_footer;
+    let allocated_bytes = prev.as_ref().allocated_bytes() + new_size_without_footer;
 
     ptr::write(
         footer_ptr,
@@ -358,7 +395,7 @@ impl<const MIN_ALIGN: usize> Iterator for ChunkRawIter<'_, MIN_ALIGN> {
                 return None;
             }
             let (ptr, len) = foot.as_raw_parts();
-            self.footer = foot.prev.get();
+            self.footer = foot.previous();
             Some((ptr as *mut u8, len))
         }
     }

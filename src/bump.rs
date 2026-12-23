@@ -381,7 +381,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             let mut cur_chunk = self.current_chunk_footer.get();
 
             // Deallocate all chunks except the current one
-            let prev_chunk = cur_chunk.as_ref().prev.replace(EMPTY_CHUNK.get());
+            let prev_chunk = cur_chunk.as_ref().replace_previous(EMPTY_CHUNK.get());
             dealloc_chunk_list(&self.allocator, prev_chunk);
 
             // Reset the bump finger to the end of the chunk.
@@ -389,23 +389,23 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 is_pointer_aligned_to(cur_chunk.as_ptr(), MIN_ALIGN),
                 "bump pointer {cur_chunk:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
             );
-            cur_chunk.as_ref().ptr.set(cur_chunk.cast());
+            cur_chunk.as_ref().set_bump_ptr(cur_chunk.cast());
 
             // Reset the allocated size of the chunk.
-            cur_chunk.as_mut().allocated_bytes = cur_chunk.as_ref().layout.size() - FOOTER_SIZE;
+            let allocated_bytes = cur_chunk.as_ref().layout().size() - FOOTER_SIZE;
+            cur_chunk.as_mut().set_allocated_bytes(allocated_bytes);
 
             debug_assert!(
                 self.current_chunk_footer
                     .get()
                     .as_ref()
-                    .prev
-                    .get()
+                    .previous()
                     .as_ref()
                     .is_empty(),
                 "We should only have a single chunk"
             );
             debug_assert_eq!(
-                self.current_chunk_footer.get().as_ref().ptr.get(),
+                self.current_chunk_footer.get().as_ref().bump_ptr(),
                 self.current_chunk_footer.get().cast(),
                 "Our chunk's bump finger should be reset to the start of its allocation"
             );
@@ -421,7 +421,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
         RawCheckpoint {
             chunk,
-            ptr: chunk_ref.ptr.get(),
+            ptr: chunk_ref.bump_ptr(),
         }
     }
 
@@ -522,10 +522,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             // Checkpoint pointer must be aligned and within the current chunk
             // bounds.
             debug_assert!(
-                checkpoint.ptr.as_ptr() >= cur_chunk.as_ref().data.as_ptr(),
+                checkpoint.ptr.as_ptr() >= cur_chunk.as_ref().data().as_ptr(),
                 "checkpoint pointer {:#p} should be greater than or equal to chunk pointer {:#p}",
                 checkpoint.ptr.as_ptr(),
-                cur_chunk.as_ref().data.as_ptr()
+                cur_chunk.as_ref().data().as_ptr()
             );
             debug_assert!(
                 checkpoint.ptr.as_ptr() <= cur_chunk.cast::<u8>().as_ptr(),
@@ -544,12 +544,11 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             // greater.
             cur_chunk
                 .as_ref()
-                .ptr
-                .set(max(checkpoint.ptr, cur_chunk.as_ref().ptr.get()));
+                .set_bump_ptr(max(checkpoint.ptr, cur_chunk.as_ref().bump_ptr()));
         } else {
             // Replace the previous chunk pointer with the one in the
             // checkpoint.
-            let prev_chunk = cur_chunk.as_ref().prev.replace(checkpoint.chunk);
+            let prev_chunk = cur_chunk.as_ref().replace_previous(checkpoint.chunk);
 
             // Drop any chunks that were in between the checkpoint and current
             // chunk.
@@ -557,15 +556,16 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
             // Reset the current chunk's bump finger to the end of the chunk,
             // i.e. the start of the chunk footer.
-            cur_chunk.as_ref().ptr.set(cur_chunk.cast());
+            cur_chunk.as_ref().set_bump_ptr(cur_chunk.cast());
 
             // Recalculate allocated bytes for the current chunk in case there
             // were chunks freed.
-            cur_chunk.as_mut().allocated_bytes = cur_chunk.as_ref().layout.size() - FOOTER_SIZE
-                + cur_chunk.as_mut().prev.get().as_ref().allocated_bytes;
+            let allocated_bytes = cur_chunk.as_ref().layout().size() - FOOTER_SIZE
+                + cur_chunk.as_ref().previous().as_ref().allocated_bytes();
+            cur_chunk.as_mut().set_allocated_bytes(allocated_bytes);
 
             debug_assert_eq!(
-                self.current_chunk_footer.get().as_ref().ptr.get(),
+                self.current_chunk_footer.get().as_ref().bump_ptr(),
                 self.current_chunk_footer.get().cast(),
                 "current chunk should be reset to the end of its allocation"
             );
@@ -791,8 +791,8 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             let footer_ptr = self.current_chunk_footer.get();
             let footer = footer_ptr.as_ref();
 
-            let ptr = footer.ptr.get().as_ptr();
-            let start = footer.data.as_ptr();
+            let ptr = footer.bump_ptr().as_ptr();
+            let start = footer.data().as_ptr();
             debug_assert!(
                 start <= ptr,
                 "start pointer {start:#p} should be less than or equal to bump pointer {ptr:#p}"
@@ -871,7 +871,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             debug_assert!(!aligned_ptr.is_null());
             let aligned_ptr = NonNull::new_unchecked(aligned_ptr);
 
-            footer.ptr.set(aligned_ptr);
+            footer.set_bump_ptr(aligned_ptr);
             Some(aligned_ptr)
         }
     }
@@ -892,7 +892,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         let current_footer = self.current_chunk_footer.get();
         let current_footer = unsafe { current_footer.as_ref() };
 
-        current_footer.ptr.get().as_ptr() as usize - current_footer.data.as_ptr() as usize
+        current_footer.bump_ptr().as_ptr() as usize - current_footer.data().as_ptr() as usize
     }
 
     /// Slow path allocation for when we need to allocate a new chunk from the
@@ -904,7 +904,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             let allocation_limit_remaining = self.allocation_limit_remaining();
 
             let current_footer = self.current_chunk_footer.get();
-            let current_layout = current_footer.as_ref().layout;
+            let current_layout = current_footer.as_ref().layout();
 
             // By default, we want our new chunk to be about twice as big
             // as the previous chunk. If the global allocator refuses it,
@@ -945,7 +945,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 .next()?;
 
             debug_assert_eq!(
-                new_footer.as_ref().data.as_ptr() as usize % layout.align(),
+                new_footer.as_ref().data().as_ptr() as usize % layout.align(),
                 0
             );
 
@@ -1103,7 +1103,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     pub fn allocated_bytes(&self) -> usize {
         let footer = self.current_chunk_footer.get();
 
-        unsafe { footer.as_ref().allocated_bytes }
+        unsafe { footer.as_ref().allocated_bytes() }
     }
 
     /// Calculates the number of bytes requested from the Rust allocator for this `Bump`.
@@ -1121,7 +1121,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         unsafe {
             let footer = self.current_chunk_footer.get();
             let footer = footer.as_ref();
-            footer.ptr.get() == ptr
+            footer.bump_ptr() == ptr
         }
     }
 
@@ -1130,7 +1130,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         // If the pointer is the last allocation we made, we can reuse the bytes,
         // otherwise they are simply leaked -- at least until somebody calls reset().
         if self.is_last_allocation(ptr) {
-            let ptr = self.current_chunk_footer.get().as_ref().ptr.get();
+            let ptr = self.current_chunk_footer.get().as_ref().bump_ptr();
             let ptr = ptr.as_ptr().add(layout.size());
 
             let ptr = round_mut_ptr_up_to_unchecked(ptr, MIN_ALIGN);
@@ -1139,7 +1139,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 "bump pointer {ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
             );
             let ptr = NonNull::new_unchecked(ptr);
-            self.current_chunk_footer.get().as_ref().ptr.set(ptr);
+            self.current_chunk_footer.get().as_ref().set_bump_ptr(ptr);
         }
     }
 
@@ -1220,12 +1220,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
             // NB: new_ptr is aligned, because ptr *has to* be aligned, and we
             // made sure delta is aligned.
-            let new_ptr = NonNull::new_unchecked(footer.ptr.get().as_ptr().add(delta));
+            let new_ptr = NonNull::new_unchecked(footer.bump_ptr().as_ptr().add(delta));
             debug_assert!(
                 is_pointer_aligned_to(new_ptr.as_ptr(), MIN_ALIGN),
                 "bump pointer {new_ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
             );
-            footer.ptr.set(new_ptr);
+            footer.set_bump_ptr(new_ptr);
 
             // NB: we know it is non-overlapping because of the size check
             // in the `if` condition.
