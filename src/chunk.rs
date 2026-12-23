@@ -10,7 +10,7 @@ use core::slice;
 use crate::bump::Bump;
 use crate::utils::{
     is_pointer_aligned_to, layout_from_size_align, round_mut_ptr_down_to, round_up_to,
-    unchecked_next_multiple_of,
+    unchecked_next_multiple_of, NonNullRange,
 };
 
 #[repr(C)]
@@ -114,22 +114,23 @@ impl ChunkFooter {
         self.allocated_bytes
     }
 
+    #[inline(always)]
+    fn chunk_range(&self) -> NonNullRange {
+        NonNullRange::new(self.data(), NonNull::from(self).cast::<u8>())
+    }
+
     /// Try to allocate from this chunk's remaining bump space.
     #[inline(always)]
     pub(crate) fn try_alloc_layout<const MIN_ALIGN: usize>(
         &self,
         layout: Layout,
     ) -> Option<NonNull<u8>> {
-        let footer_ptr = self as *const ChunkFooter as *mut u8;
         let ptr = self.bump_ptr().as_ptr();
         let start = self.data().as_ptr();
+        let chunk_range = self.chunk_range();
         debug_assert!(
-            start <= ptr,
+            chunk_range.contains(self.bump_ptr()),
             "start pointer {start:#p} should be less than or equal to bump pointer {ptr:#p}"
-        );
-        debug_assert!(
-            ptr <= footer_ptr,
-            "bump pointer {ptr:#p} should be less than or equal to footer pointer {footer_ptr:#p}"
         );
         debug_assert!(
             is_pointer_aligned_to(ptr, MIN_ALIGN),
@@ -146,7 +147,7 @@ impl ChunkFooter {
                 // since we cannot rely on `Layout`'s guarantees.
                 let aligned_size = round_up_to(layout.size(), MIN_ALIGN)?;
 
-                let capacity = (ptr as usize) - (start as usize);
+                let capacity = chunk_range.distance_from_start(self.bump_ptr());
                 if aligned_size > capacity {
                     return None;
                 }
@@ -161,7 +162,7 @@ impl ChunkFooter {
                 let aligned_size =
                     unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
 
-                let capacity = (ptr as usize) - (start as usize);
+                let capacity = chunk_range.distance_from_start(self.bump_ptr());
                 if aligned_size > capacity {
                     return None;
                 }
@@ -177,8 +178,13 @@ impl ChunkFooter {
                     unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
 
                 let aligned_ptr = round_mut_ptr_down_to(ptr, layout.align());
-                let capacity = (aligned_ptr as usize).wrapping_sub(start as usize);
-                if aligned_ptr < start || aligned_size > capacity {
+                let aligned_ptr_nonnull = NonNull::new(aligned_ptr)?;
+                let capacity = if chunk_range.contains(aligned_ptr_nonnull) {
+                    chunk_range.distance_from_start(aligned_ptr_nonnull)
+                } else {
+                    return None;
+                };
+                if aligned_size > capacity {
                     return None;
                 }
 
@@ -197,7 +203,8 @@ impl ChunkFooter {
             MIN_ALIGN
         );
         debug_assert!(
-            start <= aligned_ptr && aligned_ptr <= ptr,
+            NonNull::new(aligned_ptr).map_or(false, |ptr| chunk_range.contains(ptr))
+                && aligned_ptr <= ptr,
             "pointer {aligned_ptr:#p} should be in range {start:#p}..{ptr:#p}"
         );
 
@@ -218,8 +225,8 @@ impl ChunkFooter {
         let ptr = self.bump_ptr();
         debug_assert!(data <= ptr.as_ptr());
         debug_assert!((ptr.as_ptr() as *const u8) <= self as *const ChunkFooter as *const u8);
-        let len =
-            unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr.as_ptr()) as usize };
+        let range = NonNullRange::new(ptr, NonNull::from(self).cast::<u8>());
+        let len = range.len();
         NonNull::slice_from_raw_parts(ptr, len)
     }
 
@@ -283,6 +290,7 @@ impl ChunkFooter {
         debug_assert_eq!((data.as_ptr() as usize) % layout.align(), 0);
         debug_assert_eq!(footer_ptr as usize % CHUNK_ALIGN, 0);
         let footer_ptr = footer_ptr.cast::<ChunkFooter>();
+        let range = NonNullRange::new(data, NonNull::new_unchecked(footer_ptr.cast()));
 
         // The bump pointer is initialized to the end of the range we will bump
         // out of, rounded down to the minimum alignment. It is the
@@ -292,12 +300,12 @@ impl ChunkFooter {
         let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
         debug_assert_eq!(ptr as usize % MIN_ALIGN, 0);
         debug_assert!(
-            data.as_ptr() <= ptr,
+            range.contains(NonNull::new_unchecked(ptr)),
             "bump pointer {ptr:#p} should still be greater than or equal to the \
              start of the bump chunk {data:#p}"
         );
         debug_assert_eq!(
-            (ptr as usize) - (data.as_ptr() as usize),
+            range.distance_from_start(NonNull::new_unchecked(ptr)),
             new_size_without_footer
         );
 

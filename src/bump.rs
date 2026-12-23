@@ -18,7 +18,7 @@ use crate::chunk::{
 };
 use crate::utils::{
     dangling_for_align, is_pointer_aligned_to, layout_from_size_align, round_down_to,
-    round_mut_ptr_up_to_unchecked, round_up_to,
+    round_mut_ptr_up_to_unchecked, round_up_to, NonNullRange,
 };
 use crate::BumpBuilder;
 #[cfg(feature = "emplace")]
@@ -799,7 +799,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         let current_footer = self.current_chunk_footer.get();
         let current_footer = unsafe { current_footer.as_ref() };
 
-        current_footer.bump_ptr().as_ptr() as usize - current_footer.data().as_ptr() as usize
+        NonNullRange::new(current_footer.data(), current_footer.bump_ptr()).len()
     }
 
     /// Slow path allocation for when we need to allocate a new chunk from the
