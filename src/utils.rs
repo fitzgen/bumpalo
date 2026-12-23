@@ -1,33 +1,28 @@
 use alloc::alloc::{AllocError, Layout};
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 
 #[inline]
 pub(crate) fn is_pointer_aligned_to<T>(pointer: *mut T, align: usize) -> bool {
     debug_assert!(align.is_power_of_two());
 
-    let pointer = pointer as usize;
-    let pointer_aligned = round_down_to(pointer, align);
-    pointer == pointer_aligned
+    pointer.addr().is_multiple_of(align)
 }
 
 #[inline]
 pub(crate) const fn round_up_to(n: usize, divisor: usize) -> Option<usize> {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    match n.checked_add(divisor - 1) {
-        Some(x) => Some(x & !(divisor - 1)),
-        None => None,
-    }
+    n.checked_next_multiple_of(divisor)
 }
 
 /// Like `round_up_to` but turns overflow into undefined behavior rather than
 /// returning `None`.
 #[inline]
-pub(crate) unsafe fn round_up_to_unchecked(n: usize, divisor: usize) -> usize {
-    match round_up_to(n, divisor) {
+pub(crate) unsafe fn unchecked_next_multiple_of(n: usize, divisor: usize) -> usize {
+    match n.checked_next_multiple_of(divisor) {
         Some(x) => x,
         None => {
-            debug_assert!(false, "round_up_to_unchecked failed");
+            debug_assert!(false, "unchecked_next_multiple_of failed");
             core::hint::unreachable_unchecked()
         }
     }
@@ -52,7 +47,7 @@ pub(crate) fn round_mut_ptr_down_to(ptr: *mut u8, divisor: usize) -> *mut u8 {
 pub(crate) unsafe fn round_mut_ptr_up_to_unchecked(ptr: *mut u8, divisor: usize) -> *mut u8 {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    let aligned = round_up_to_unchecked(ptr as usize, divisor);
+    let aligned = unchecked_next_multiple_of(ptr as usize, divisor);
     let delta = aligned - (ptr as usize);
     ptr.add(delta)
 }
@@ -61,8 +56,7 @@ pub(crate) unsafe fn round_mut_ptr_up_to_unchecked(ptr: *mut u8, divisor: usize)
 #[inline]
 pub(crate) fn dangling_for_align(align: usize) -> NonNull<u8> {
     debug_assert!(align.is_power_of_two());
-    // Safety: `align` is a power of two, therefore non-zero.
-    unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(align)) }
+    Layout::from_size_align(0, align).unwrap().dangling_ptr()
 }
 
 #[cold]

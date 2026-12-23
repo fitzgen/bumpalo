@@ -14,7 +14,7 @@ use crate::chunk::{
 };
 use crate::utils::{
     dangling_for_align, is_pointer_aligned_to, layout_from_size_align, oom, round_down_to,
-    round_mut_ptr_down_to, round_mut_ptr_up_to_unchecked, round_up_to, round_up_to_unchecked,
+    round_mut_ptr_down_to, round_mut_ptr_up_to_unchecked, round_up_to, unchecked_next_multiple_of,
 };
 use crate::BumpBuilder;
 #[cfg(feature = "emplace")]
@@ -809,7 +809,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                     // align cannot overflow (but does not guarantee that the
                     // size is initially a multiple of the alignment, which is
                     // why we need to do this rounding).
-                    let aligned_size = round_up_to_unchecked(layout.size(), layout.align());
+                    let aligned_size = unchecked_next_multiple_of(layout.size(), layout.align());
 
                     let capacity = (ptr as usize) - (start as usize);
                     if aligned_size > capacity {
@@ -823,7 +823,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                     // align cannot overflow (but does not guarantee that the
                     // size is initially a multiple of the alignment, which is
                     // why we need to do this rounding).
-                    let aligned_size = round_up_to_unchecked(layout.size(), layout.align());
+                    let aligned_size = unchecked_next_multiple_of(layout.size(), layout.align());
 
                     let aligned_ptr = round_mut_ptr_down_to(ptr, layout.align());
                     let capacity = (aligned_ptr as usize).wrapping_sub(start as usize);
