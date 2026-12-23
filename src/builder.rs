@@ -1,4 +1,4 @@
-use crate::chunk::{CHUNK_ALIGN, EMPTY_CHUNK};
+use crate::chunk::{NewChunkMemoryDetails, CHUNK_ALIGN, EMPTY_CHUNK};
 use crate::utils::{layout_from_size_align, oom};
 use crate::Bump;
 use alloc::alloc::{AllocError, Allocator, Global};
@@ -119,7 +119,7 @@ impl<A: Allocator, const MIN_ALIGN: usize> BumpBuilder<A, MIN_ALIGN> {
         let layout = layout_from_size_align(self.capacity, MIN_ALIGN)?;
         let chunk_footer = unsafe {
             Bump::<MIN_ALIGN, A>::new_chunk(
-                Bump::<MIN_ALIGN, A>::new_chunk_memory_details(None, layout).ok_or(AllocError)?,
+                NewChunkMemoryDetails::new::<MIN_ALIGN>(None, layout).ok_or(AllocError)?,
                 layout,
                 EMPTY_CHUNK.get(),
                 &self.allocator,

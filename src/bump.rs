@@ -11,7 +11,7 @@ use alloc::alloc::AllocError;
 use crate::chunk::{
     dealloc_chunk_list, dealloc_chunks_until_stop, ChunkFooter, ChunkIter, ChunkRawIter,
     NewChunkMemoryDetails, CHUNK_ALIGN, DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER, EMPTY_CHUNK,
-    FOOTER_SIZE, OVERHEAD, TYPICAL_PAGE_SIZE,
+    FOOTER_SIZE,
 };
 use crate::utils::{
     dangling_for_align, is_pointer_aligned_to, layout_from_size_align, oom, round_down_to,
@@ -327,54 +327,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             } else {
                 Some(usize::abs_diff(allocation_limit, allocated_bytes))
             }
-        })
-    }
-
-    /// Determine the memory details including final size, alignment and final
-    /// size without footer for a new chunk that would be allocated to fulfill
-    /// an allocation request.
-    pub(crate) fn new_chunk_memory_details(
-        new_size_without_footer: Option<usize>,
-        requested_layout: Layout,
-    ) -> Option<NewChunkMemoryDetails> {
-        // We must have `CHUNK_ALIGN` or better alignment...
-        let align = CHUNK_ALIGN
-            // and we have to have at least our configured minimum alignment...
-            .max(MIN_ALIGN)
-            // and make sure we satisfy the requested allocation's alignment.
-            .max(requested_layout.align());
-
-        let mut new_size_without_footer =
-            new_size_without_footer.unwrap_or(DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER);
-
-        let requested_size = round_up_to(requested_layout.size(), align)
-            .unwrap_or_else(crate::utils::allocation_size_overflow);
-        new_size_without_footer = new_size_without_footer.max(requested_size);
-
-        // We want our allocations to play nice with the memory allocator, and
-        // waste as little memory as possible. For small allocations, this means
-        // that the entire allocation including the chunk footer and mallocs
-        // internal overhead is as close to a power of two as we can go without
-        // going over. For larger allocations, we only need to get close to a
-        // page boundary without going over.
-        if new_size_without_footer < TYPICAL_PAGE_SIZE {
-            new_size_without_footer =
-                (new_size_without_footer + OVERHEAD).next_power_of_two() - OVERHEAD;
-        } else {
-            new_size_without_footer =
-                round_up_to(new_size_without_footer + OVERHEAD, TYPICAL_PAGE_SIZE)? - OVERHEAD;
-        }
-
-        debug_assert_eq!(align % CHUNK_ALIGN, 0);
-        debug_assert_eq!(new_size_without_footer % CHUNK_ALIGN, 0);
-        let size = new_size_without_footer
-            .checked_add(FOOTER_SIZE)
-            .unwrap_or_else(crate::utils::allocation_size_overflow);
-
-        Some(NewChunkMemoryDetails {
-            new_size_without_footer,
-            size,
-            align,
         })
     }
 
@@ -1020,7 +972,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 if base_size >= min_new_chunk_size || bypass_min_chunk_size_for_small_limits {
                     let size = base_size;
                     base_size /= 2;
-                    Self::new_chunk_memory_details(Some(size), layout)
+                    NewChunkMemoryDetails::new::<MIN_ALIGN>(Some(size), layout)
                 } else {
                     None
                 }
