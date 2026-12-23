@@ -1,5 +1,6 @@
 use alloc::alloc::{Allocator, Layout};
 use core::cell::Cell;
+use core::cmp::Ordering;
 use core::iter;
 use core::marker::PhantomData;
 use core::mem;
@@ -7,7 +8,10 @@ use core::ptr::{self, NonNull};
 use core::slice;
 
 use crate::bump::Bump;
-use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
+use crate::utils::{
+    is_pointer_aligned_to, layout_from_size_align, round_mut_ptr_down_to, round_up_to,
+    unchecked_next_multiple_of,
+};
 
 #[repr(C)]
 #[repr(align(16))]
@@ -113,6 +117,100 @@ impl ChunkFooter {
     #[inline]
     pub(crate) fn set_allocated_bytes(&mut self, allocated_bytes: usize) {
         self.allocated_bytes = allocated_bytes;
+    }
+
+    /// Try to allocate from this chunk's remaining bump space.
+    #[inline(always)]
+    pub(crate) fn try_alloc_layout<const MIN_ALIGN: usize>(
+        &self,
+        layout: Layout,
+    ) -> Option<NonNull<u8>> {
+        let footer_ptr = self as *const ChunkFooter as *mut u8;
+        let ptr = self.bump_ptr().as_ptr();
+        let start = self.data().as_ptr();
+        debug_assert!(
+            start <= ptr,
+            "start pointer {start:#p} should be less than or equal to bump pointer {ptr:#p}"
+        );
+        debug_assert!(
+            ptr <= footer_ptr,
+            "bump pointer {ptr:#p} should be less than or equal to footer pointer {footer_ptr:#p}"
+        );
+        debug_assert!(
+            is_pointer_aligned_to(ptr, MIN_ALIGN),
+            "bump pointer {ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
+        );
+
+        // This `match` should be boiled away by LLVM: `MIN_ALIGN` is a
+        // constant and the layout's alignment is also constant in practice
+        // after inlining.
+        let aligned_ptr = match layout.align().cmp(&MIN_ALIGN) {
+            Ordering::Less => {
+                // We need to round the size up to a multiple of `MIN_ALIGN`
+                // to preserve the minimum alignment. This might overflow
+                // since we cannot rely on `Layout`'s guarantees.
+                let aligned_size = round_up_to(layout.size(), MIN_ALIGN)?;
+
+                let capacity = (ptr as usize) - (start as usize);
+                if aligned_size > capacity {
+                    return None;
+                }
+
+                ptr.wrapping_sub(aligned_size)
+            }
+            Ordering::Equal => {
+                // `Layout` guarantees that rounding the size up to its
+                // align cannot overflow (but does not guarantee that the
+                // size is initially a multiple of the alignment, which is
+                // why we need to do this rounding).
+                let aligned_size =
+                    unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
+
+                let capacity = (ptr as usize) - (start as usize);
+                if aligned_size > capacity {
+                    return None;
+                }
+
+                ptr.wrapping_sub(aligned_size)
+            }
+            Ordering::Greater => {
+                // `Layout` guarantees that rounding the size up to its
+                // align cannot overflow (but does not guarantee that the
+                // size is initially a multiple of the alignment, which is
+                // why we need to do this rounding).
+                let aligned_size =
+                    unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
+
+                let aligned_ptr = round_mut_ptr_down_to(ptr, layout.align());
+                let capacity = (aligned_ptr as usize).wrapping_sub(start as usize);
+                if aligned_ptr < start || aligned_size > capacity {
+                    return None;
+                }
+
+                aligned_ptr.wrapping_sub(aligned_size)
+            }
+        };
+
+        debug_assert!(
+            is_pointer_aligned_to(aligned_ptr, layout.align()),
+            "pointer {aligned_ptr:#p} should be aligned to layout alignment of {:#}",
+            layout.align()
+        );
+        debug_assert!(
+            is_pointer_aligned_to(aligned_ptr, MIN_ALIGN),
+            "pointer {aligned_ptr:#p} should be aligned to minimum alignment of {:#}",
+            MIN_ALIGN
+        );
+        debug_assert!(
+            start <= aligned_ptr && aligned_ptr <= ptr,
+            "pointer {aligned_ptr:#p} should be in range {start:#p}..{ptr:#p}"
+        );
+
+        debug_assert!(!aligned_ptr.is_null());
+        let aligned_ptr = NonNull::new(aligned_ptr)?;
+
+        self.set_bump_ptr(aligned_ptr);
+        Some(aligned_ptr)
     }
 
     // Returns the start and length of the currently allocated region of this
