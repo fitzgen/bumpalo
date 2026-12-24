@@ -1067,9 +1067,7 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
         } else {
             self.alloc_layout_slow(layout).ok_or(AllocError)?
         };
-        Ok(unsafe {
-            NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(ptr.as_ptr(), layout.size()))
-        })
+        Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
     }
 
     #[inline]
@@ -1168,10 +1166,7 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
             }
         };
 
-        Ok(NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(
-            ptr.as_ptr(),
-            new_layout.size(),
-        )))
+        Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()))
     }
 
     #[inline]
@@ -1212,10 +1207,7 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
             new_ptr
         };
 
-        Ok(NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(
-            ptr.as_ptr(),
-            new_layout.size(),
-        )))
+        Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()))
     }
 
     #[inline]
