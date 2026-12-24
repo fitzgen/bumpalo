@@ -1049,140 +1049,6 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
             self.current_chunk_footer.get().as_ref().set_bump_ptr(ptr);
         }
     }
-
-    #[inline]
-    unsafe fn shrink(
-        &self,
-        ptr: NonNull<u8>,
-        old_layout: Layout,
-        new_layout: Layout,
-    ) -> Result<NonNull<u8>, AllocError> {
-        // If the new layout demands greater alignment than the old layout has,
-        // then either
-        //
-        // 1. the pointer happens to satisfy the new layout's alignment, so we
-        //    got lucky and can return the pointer as-is, or
-        //
-        // 2. the pointer is not aligned to the new layout's demanded alignment,
-        //    and we are unlucky.
-        //
-        // In the case of (2), to successfully "shrink" the allocation, we have
-        // to allocate a whole new region for the new layout.
-        if old_layout.align() < new_layout.align() {
-            return if is_pointer_aligned_to(ptr.as_ptr(), new_layout.align()) {
-                Ok(ptr)
-            } else {
-                let new_ptr = self.allocate(new_layout)?.cast();
-
-                // We know that these regions are nonoverlapping because
-                // `new_ptr` is a fresh allocation.
-                ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), new_layout.size());
-
-                Ok(new_ptr)
-            };
-        }
-
-        debug_assert!(is_pointer_aligned_to(ptr.as_ptr(), new_layout.align()));
-
-        let old_size = old_layout.size();
-        let new_size = new_layout.size();
-
-        // This is how much space we would *actually* reclaim while satisfying
-        // the requested alignment.
-        let delta = round_down_to(old_size - new_size, new_layout.align().max(MIN_ALIGN));
-
-        if self.is_last_allocation(ptr)
-                // Only reclaim the excess space (which requires a copy) if it
-                // is worth it: we are actually going to recover "enough" space
-                // and we can do a non-overlapping copy.
-                //
-                // We do `(old_size + 1) / 2` so division rounds up rather than
-                // down. Consider when:
-                //
-                //     old_size = 5
-                //     new_size = 3
-                //
-                // If we do not take care to round up, this will result in:
-                //
-                //     delta = 2
-                //     (old_size / 2) = (5 / 2) = 2
-                //
-                // And the the check will succeed even though we are have
-                // overlapping ranges:
-                //
-                //     |--------old-allocation-------|
-                //     |------from-------|
-                //                 |-------to--------|
-                //     +-----+-----+-----+-----+-----+
-                //     |  a  |  b  |  c  |  .  |  .  |
-                //     +-----+-----+-----+-----+-----+
-                //
-                // But we MUST NOT have overlapping ranges because we use
-                // `copy_nonoverlapping` below! Therefore, we round the division
-                // up to avoid this issue.
-                && delta >= (old_size + 1) / 2
-        {
-            let footer = self.current_chunk_footer.get();
-            let footer = footer.as_ref();
-
-            // NB: new_ptr is aligned, because ptr *has to* be aligned, and we
-            // made sure delta is aligned.
-            let new_ptr = NonNull::new_unchecked(footer.bump_ptr().as_ptr().add(delta));
-            debug_assert!(
-                is_pointer_aligned_to(new_ptr.as_ptr(), MIN_ALIGN),
-                "bump pointer {new_ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
-            );
-            footer.set_bump_ptr(new_ptr);
-
-            // NB: we know it is non-overlapping because of the size check
-            // in the `if` condition.
-            ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), new_size);
-
-            return Ok(new_ptr);
-        }
-
-        // If this wasn't the last allocation, or shrinking wasn't worth it,
-        // simply return the old pointer as-is.
-        Ok(ptr)
-    }
-
-    #[inline]
-    unsafe fn grow_internal(
-        &self,
-        ptr: NonNull<u8>,
-        old_layout: Layout,
-        new_layout: Layout,
-    ) -> Result<NonNull<u8>, AllocError> {
-        let old_size = old_layout.size();
-
-        let new_size = new_layout.size();
-        let new_size = round_up_to(new_size, MIN_ALIGN).ok_or(AllocError)?;
-
-        let align_is_compatible = old_layout.align() >= new_layout.align();
-
-        // Try to allocate the delta size within this same block so we can reuse
-        // the currently allocated space.
-        if align_is_compatible && self.is_last_allocation(ptr) {
-            let delta = new_size - old_size;
-
-            // If the delta is zero then `ptr` is already satisfactory.
-            if delta == 0 {
-                return Ok(ptr);
-            }
-
-            if let Some(p) =
-                self.try_alloc_layout_fast(layout_from_size_align(delta, old_layout.align())?)
-            {
-                ptr::copy(ptr.as_ptr(), p.as_ptr(), old_size);
-                return Ok(p);
-            }
-        }
-
-        // Fallback: do a fresh allocation and copy the existing data into it.
-        let new_ptr = self.allocate(new_layout)?.cast();
-        ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), old_size);
-        Ok(new_ptr)
-    }
 }
 
 /// This function tests that Bump isn't Sync.
@@ -1221,11 +1087,95 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        Bump::<MIN_ALIGN, A>::shrink(self, ptr, old_layout, new_layout)
-            .map(|p| unsafe {
-                NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(p.as_ptr(), new_layout.size()))
-            })
-            .map_err(|_| AllocError)
+        // If the new layout demands greater alignment than the old layout has,
+        // then either
+        //
+        // 1. the pointer happens to satisfy the new layout's alignment, so we
+        //    got lucky and can return the pointer as-is, or
+        //
+        // 2. the pointer is not aligned to the new layout's demanded alignment,
+        //    and we are unlucky.
+        //
+        // In the case of (2), to successfully "shrink" the allocation, we have
+        // to allocate a whole new region for the new layout.
+        let ptr = if old_layout.align() < new_layout.align() {
+            if is_pointer_aligned_to(ptr.as_ptr(), new_layout.align()) {
+                ptr
+            } else {
+                let new_ptr = self.allocate(new_layout)?.cast();
+
+                // We know that these regions are nonoverlapping because
+                // `new_ptr` is a fresh allocation.
+                ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), new_layout.size());
+                new_ptr
+            }
+        } else {
+            debug_assert!(is_pointer_aligned_to(ptr.as_ptr(), new_layout.align()));
+
+            let old_size = old_layout.size();
+            let new_size = new_layout.size();
+
+            // This is how much space we would *actually* reclaim while satisfying
+            // the requested alignment.
+            let delta = round_down_to(old_size - new_size, new_layout.align().max(MIN_ALIGN));
+
+            if self.is_last_allocation(ptr)
+                    // Only reclaim the excess space (which requires a copy) if it
+                    // is worth it: we are actually going to recover "enough" space
+                    // and we can do a non-overlapping copy.
+                    //
+                    // We do `(old_size + 1) / 2` so division rounds up rather than
+                    // down. Consider when:
+                    //
+                    //     old_size = 5
+                    //     new_size = 3
+                    //
+                    // If we do not take care to round up, this will result in:
+                    //
+                    //     delta = 2
+                    //     (old_size / 2) = (5 / 2) = 2
+                    //
+                    // And the the check will succeed even though we are have
+                    // overlapping ranges:
+                    //
+                    //     |--------old-allocation-------|
+                    //     |------from-------|
+                    //                 |-------to--------|
+                    //     +-----+-----+-----+-----+-----+
+                    //     |  a  |  b  |  c  |  .  |  .  |
+                    //     +-----+-----+-----+-----+-----+
+                    //
+                    // But we MUST NOT have overlapping ranges because we use
+                    // `copy_nonoverlapping` below! Therefore, we round the division
+                    // up to avoid this issue.
+                    && delta >= (old_size + 1) / 2
+            {
+                let footer = self.current_chunk_footer.get().as_ref();
+
+                // NB: new_ptr is aligned, because ptr *has to* be aligned, and we
+                // made sure delta is aligned.
+                let new_ptr = NonNull::new_unchecked(footer.bump_ptr().as_ptr().add(delta));
+                debug_assert!(
+                    is_pointer_aligned_to(new_ptr.as_ptr(), MIN_ALIGN),
+                    "bump pointer {new_ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
+                );
+                footer.set_bump_ptr(new_ptr);
+
+                // NB: we know it is non-overlapping because of the size check
+                // in the `if` condition.
+                ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), new_size);
+                new_ptr
+            } else {
+                // If this wasn't the last allocation, or shrinking wasn't worth it,
+                // simply return the old pointer as-is.
+                ptr
+            }
+        };
+
+        Ok(NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(
+            ptr.as_ptr(),
+            new_layout.size(),
+        )))
     }
 
     #[inline]
@@ -1235,11 +1185,41 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        Bump::<MIN_ALIGN, A>::grow_internal(self, ptr, old_layout, new_layout)
-            .map(|p| unsafe {
-                NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(p.as_ptr(), new_layout.size()))
-            })
-            .map_err(|_| AllocError)
+        let old_size = old_layout.size();
+
+        let new_size = round_up_to(new_layout.size(), MIN_ALIGN).ok_or(AllocError)?;
+        let align_is_compatible = old_layout.align() >= new_layout.align();
+
+        // Try to allocate the delta size within this same block so we can reuse
+        // the currently allocated space.
+        let ptr = if align_is_compatible && self.is_last_allocation(ptr) {
+            let delta = new_size - old_size;
+
+            // If the delta is zero then `ptr` is already satisfactory.
+            if delta == 0 {
+                ptr
+            } else if let Some(p) =
+                self.try_alloc_layout_fast(layout_from_size_align(delta, old_layout.align())?)
+            {
+                ptr::copy(ptr.as_ptr(), p.as_ptr(), old_size);
+                p
+            } else {
+                // Fallback: do a fresh allocation and copy the existing data into it.
+                let new_ptr = self.allocate(new_layout)?.cast();
+                ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), old_size);
+                new_ptr
+            }
+        } else {
+            // Fallback: do a fresh allocation and copy the existing data into it.
+            let new_ptr = self.allocate(new_layout)?.cast();
+            ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), old_size);
+            new_ptr
+        };
+
+        Ok(NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(
+            ptr.as_ptr(),
+            new_layout.size(),
+        )))
     }
 
     #[inline]

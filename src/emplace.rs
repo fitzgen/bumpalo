@@ -550,6 +550,7 @@ where
         // we also want to leave the vec as-is.
         let ptr = unsafe { NonNull::new_unchecked(self.base_ptr().cast::<u8>()) };
         let new_ptr = unsafe { self.bump().shrink(ptr, old_layout, new_layout)? };
+        let new_ptr = new_ptr.cast::<u8>();
 
         // Now that the shrinking succeeded, we need to update our vec. We must
         // be careful (e.g. not to run its drop implementation) here, as its
