@@ -115,7 +115,7 @@ const MAX_SEQUENCE_STEP: usize = 128;
 /// nearest power of 2 is unacceptable because it would majorly bias `max` for
 /// small values of `max`).
 fn clamp_to_pow2_in_range(x: usize, max: usize) -> usize {
-    let log_x = max.ilog2() as usize;
+    let log_x = usize::try_from(max.ilog2()).unwrap();
     if log_x == 0 {
         return 1;
     }
@@ -185,7 +185,10 @@ struct AllocatorSequence {
 
 fn bytes_for_step(step: usize, len: usize) -> Vec<u8> {
     (0..len)
-        .map(|i| step.wrapping_mul(37).wrapping_add(i) as u8)
+        .map(|i| {
+            u8::try_from(step.wrapping_mul(37).wrapping_add(i) % (usize::from(u8::MAX) + 1))
+                .unwrap()
+        })
         .collect()
 }
 
@@ -322,7 +325,7 @@ fn allocator_reallocation_behaviors() {
     let q = unsafe { bump.grow(p, layout, Layout::from_size_align(11, 1).unwrap()) }
         .unwrap()
         .cast::<u8>();
-    assert_eq!(q.as_ptr() as usize, p.as_ptr() as usize - 1);
+    assert_eq!(q.as_ptr().addr(), p.as_ptr().addr() - 1);
     bump.reset();
 
     let layout = Layout::from_size_align(1, 1).unwrap();
@@ -339,7 +342,7 @@ fn allocator_reallocation_behaviors() {
     let q = unsafe { bump.grow(p, layout, Layout::from_size_align(2, 1).unwrap()) }
         .unwrap()
         .cast::<u8>();
-    assert_ne!(q.as_ptr() as usize, p.as_ptr() as usize - 1);
+    assert_ne!(q.as_ptr().addr(), p.as_ptr().addr() - 1);
 }
 
 #[test]
@@ -627,7 +630,7 @@ fn allocator_shrink_layout_change() {
 fn is_pointer_aligned_to(p: NonNull<[u8]>, align: usize) -> bool {
     debug_assert!(align.is_power_of_two());
 
-    let pointer = p.as_ptr() as *mut u8 as usize;
+    let pointer = p.cast::<u8>().as_ptr().addr();
     let pointer_aligned = pointer & !(align - 1);
 
     pointer == pointer_aligned

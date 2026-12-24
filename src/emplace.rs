@@ -35,7 +35,7 @@ pub struct Emplace<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::G
 impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for Emplace<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Emplace")
-            .field("ptr", &(self.as_uninit() as *const MaybeUninit<T>))
+            .field("ptr", &core::ptr::from_ref(self.as_uninit()))
             .finish()
     }
 }
@@ -550,6 +550,7 @@ where
         // we also want to leave the vec as-is.
         let ptr = unsafe { NonNull::new_unchecked(self.base_ptr().cast::<u8>()) };
         let new_ptr = unsafe { self.bump().shrink(ptr, old_layout, new_layout)? };
+        let new_ptr = new_ptr.cast::<u8>();
 
         // Now that the shrinking succeeded, we need to update our vec. We must
         // be careful (e.g. not to run its drop implementation) here, as its

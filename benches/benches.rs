@@ -196,7 +196,7 @@ fn bench_extend_from_slice_copy(c: &mut Criterion) {
     for len in lengths.iter().copied() {
         let str = "x".repeat(len);
         let mut group = c.benchmark_group(format!("extend {len} bytes"));
-        group.throughput(Throughput::Elements(len as u64));
+        group.throughput(Throughput::Elements(u64::try_from(len).unwrap()));
         group.bench_function("extend", |b| {
             let mut bump = Bump::builder().capacity(len).build();
             b.iter(|| {
@@ -306,21 +306,21 @@ fn bench_extend_from_slices_copy(c: &mut Criterion) {
 
 fn bench_alloc(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small", |b| b.iter(|| alloc::<Small>(ALLOCATIONS)));
     group.bench_function("big", |b| b.iter(|| alloc::<Big>(ALLOCATIONS)));
 }
 
 fn bench_alloc_with(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc-with");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small", |b| b.iter(|| alloc_with::<Small>(ALLOCATIONS)));
     group.bench_function("big", |b| b.iter(|| alloc_with::<Big>(ALLOCATIONS)));
 }
 
 fn bench_alloc_try_with(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc-try-with");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small, small", |b| {
         b.iter(|| alloc_try_with::<Small, Small>(ALLOCATIONS))
     });
@@ -337,7 +337,7 @@ fn bench_alloc_try_with(c: &mut Criterion) {
 
 fn bench_alloc_try_with_err(c: &mut Criterion) {
     let mut group = c.benchmark_group("alloc-try-with-err");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small, small", |b| {
         b.iter(|| alloc_try_with_err::<Small, Small>(ALLOCATIONS))
     });
@@ -354,21 +354,21 @@ fn bench_alloc_try_with_err(c: &mut Criterion) {
 
 fn bench_try_alloc(c: &mut Criterion) {
     let mut group = c.benchmark_group("try-alloc");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small", |b| b.iter(|| try_alloc::<Small>(ALLOCATIONS)));
     group.bench_function("big", |b| b.iter(|| try_alloc::<Big>(ALLOCATIONS)));
 }
 
 fn bench_try_alloc_with(c: &mut Criterion) {
     let mut group = c.benchmark_group("try-alloc-with");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small", |b| b.iter(|| try_alloc_with::<Small>(ALLOCATIONS)));
     group.bench_function("big", |b| b.iter(|| try_alloc_with::<Big>(ALLOCATIONS)));
 }
 
 fn bench_try_alloc_try_with(c: &mut Criterion) {
     let mut group = c.benchmark_group("try-alloc-try-with");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small, small", |b| {
         b.iter(|| try_alloc_try_with::<Small, Small>(ALLOCATIONS))
     });
@@ -385,7 +385,7 @@ fn bench_try_alloc_try_with(c: &mut Criterion) {
 
 fn bench_try_alloc_try_with_err(c: &mut Criterion) {
     let mut group = c.benchmark_group("try-alloc-try-with-err");
-    group.throughput(Throughput::Elements(ALLOCATIONS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ALLOCATIONS).unwrap()));
     group.bench_function("small, small", |b| {
         b.iter(|| try_alloc_try_with_err::<Small, Small>(ALLOCATIONS))
     });
@@ -404,7 +404,7 @@ fn bench_format_realloc(c: &mut Criterion) {
     let mut group = c.benchmark_group("format-realloc");
 
     for n in (1..5).map(|n| n * n * n * 10) {
-        group.throughput(Throughput::Elements(n as u64));
+        group.throughput(Throughput::Elements(u64::try_from(n).unwrap()));
         group.bench_with_input(BenchmarkId::new("format-realloc", n), &n, |b, n| {
             let mut bump = bumpalo::Bump::new();
             b.iter(|| {
@@ -419,7 +419,7 @@ fn bench_string_from_str_in(c: &mut Criterion) {
     let len: usize = 16;
 
     let mut group = c.benchmark_group("alloc");
-    group.throughput(Throughput::Elements(len as u64));
+    group.throughput(Throughput::Elements(u64::try_from(len).unwrap()));
     group.bench_function("from_str_in", |b| {
         let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);
@@ -434,7 +434,7 @@ fn bench_string_push_str(c: &mut Criterion) {
     let len: usize = 16 * 1024; // 16 KiB
 
     let mut group = c.benchmark_group("alloc");
-    group.throughput(Throughput::Elements(len as u64));
+    group.throughput(Throughput::Elements(u64::try_from(len).unwrap()));
     group.bench_function("push_str", |b| {
         let mut bump = Bump::builder().capacity(len).build();
         let str = "x".repeat(len);

@@ -40,15 +40,54 @@ pub(crate) fn round_down_to(n: usize, divisor: usize) -> usize {
 pub(crate) fn round_mut_ptr_down_to(ptr: *mut u8, divisor: usize) -> *mut u8 {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    ptr.wrapping_sub(ptr as usize & (divisor - 1))
+    ptr.wrapping_sub(ptr.addr() & (divisor - 1))
 }
 
+/// A range of raw byte pointers within one allocation.
+///
+/// The range is inclusive at both ends. Its methods use integer arithmetic for
+/// distances and comparisons; they do not perform pointer arithmetic.
+#[derive(Clone, Copy)]
+pub(crate) struct NonNullRange {
+    start: NonNull<u8>,
+    end: NonNull<u8>,
+}
+
+impl NonNullRange {
+    #[inline]
+    pub(crate) fn new(start: NonNull<u8>, end: NonNull<u8>) -> Self {
+        debug_assert!(start.as_ptr() <= end.as_ptr());
+        Self { start, end }
+    }
+
+    #[inline]
+    pub(crate) fn contains(self, ptr: NonNull<u8>) -> bool {
+        self.start.as_ptr() <= ptr.as_ptr() && ptr.as_ptr() <= self.end.as_ptr()
+    }
+
+    #[inline]
+    pub(crate) fn distance_from_start(self, ptr: NonNull<u8>) -> usize {
+        debug_assert!(self.contains(ptr));
+        ptr.as_ptr().addr().wrapping_sub(self.start.as_ptr().addr())
+    }
+
+    #[inline]
+    pub(crate) fn len(self) -> usize {
+        self.distance_from_start(self.end)
+    }
+}
+
+/// Round a pointer up to the next multiple of `divisor`.
+///
+/// # Safety
+///
+/// The rounded pointer must remain within the allocation containing `ptr`.
 #[inline]
 pub(crate) unsafe fn round_mut_ptr_up_to_unchecked(ptr: *mut u8, divisor: usize) -> *mut u8 {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    let aligned = unchecked_next_multiple_of(ptr as usize, divisor);
-    let delta = aligned - (ptr as usize);
+    let aligned = unchecked_next_multiple_of(ptr.addr(), divisor);
+    let delta = aligned - ptr.addr();
     ptr.add(delta)
 }
 

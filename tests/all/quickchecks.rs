@@ -59,7 +59,7 @@ fn contains((a1, a2): (usize, usize), (b1, b2): (usize, usize)) -> bool {
 }
 
 fn range<T>(t: &T) -> (usize, usize) {
-    let start = t as *const _ as usize;
+    let start = std::ptr::from_ref(t).addr();
     let end = start + mem::size_of::<T>();
     (start, end)
 }
@@ -102,12 +102,15 @@ fn live_bytes(allocs: &[Vec<u8>]) -> Vec<u8> {
 fn assert_chunk_views_match(bump: &mut Bump, live_allocs: &[Vec<u8>]) {
     // Safety: We hold `&mut Bump`, so no allocations can occur while the raw
     // iterator is alive and the iterator cannot be invalidated.
-    let raw_chunks: Vec<(_, _)> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
+    let raw_chunks: Vec<NonNull<[u8]>> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
     let chunks: Vec<&[_]> = bump.iter_allocated_chunks().collect();
     assert_eq!(raw_chunks.len(), chunks.len());
-    for ((ptr, size), chunk) in raw_chunks.into_iter().zip(chunks.iter().copied()) {
-        assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-        assert_eq!(size, chunk.len());
+    for (region, chunk) in raw_chunks.into_iter().zip(chunks.iter().copied()) {
+        assert_eq!(
+            region.cast::<u8>().as_ptr().cast_const(),
+            chunk.as_ptr().cast::<u8>()
+        );
+        assert_eq!(region.len(), chunk.len());
     }
 
     let actual_bytes: Vec<u8> = bump
@@ -127,17 +130,21 @@ fn assert_chunk_views_match(bump: &mut Bump, live_allocs: &[Vec<u8>]) {
 fn assert_layout_allocations_match(bump: &mut Bump, live_allocs: &[(usize, usize)]) {
     // Safety: We hold `&mut Bump`, so no allocations can occur while the raw
     // iterator is alive and the iterator cannot be invalidated.
-    let raw_chunks: Vec<(_, _)> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
+    let raw_chunks: Vec<NonNull<[u8]>> = unsafe { bump.iter_allocated_chunks_raw() }.collect();
     let chunks: Vec<&[_]> = bump.iter_allocated_chunks().collect();
     assert_eq!(raw_chunks.len(), chunks.len());
-    for ((ptr, size), chunk) in raw_chunks.iter().copied().zip(chunks.iter().copied()) {
-        assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-        assert_eq!(size, chunk.len());
+    for (region, chunk) in raw_chunks.iter().copied().zip(chunks.iter().copied()) {
+        assert_eq!(
+            region.cast::<u8>().as_ptr().cast_const(),
+            chunk.as_ptr().cast::<u8>()
+        );
+        assert_eq!(region.len(), chunk.len());
     }
 
     for (i, alloc) in live_allocs.iter().enumerate() {
-        assert!(raw_chunks.iter().any(|&(ptr, size)| {
-            let chunk = (ptr as usize, ptr as usize + size);
+        assert!(raw_chunks.iter().any(|region| {
+            let ptr = region.cast::<u8>().as_ptr().addr();
+            let chunk = (ptr, ptr + region.len());
             contains(chunk, *alloc)
         }));
         for other in &live_allocs[i + 1..] {
@@ -187,8 +194,8 @@ fn big_allocations_never_overlap() -> CheckResult<Vec<BigValue>> {
 
         for v in values.iter().copied() {
             let a = std::boxed::Box::leak(bump.emplace().write(v));
-            let start = a as *const _ as usize;
-            let end = unsafe { (a as *const BigValue).offset(1) as usize };
+            let start = std::ptr::from_mut(a).cast_const().addr();
+            let end = unsafe { std::ptr::from_mut(a).cast_const().offset(1).addr() };
             let range = (start, end);
 
             for r in &alloced {
@@ -244,7 +251,7 @@ fn test_alignment_chunks() -> CheckResult<Vec<usize>> {
 
             for &size in &sizes {
                 let layout = std::alloc::Layout::from_size_align(size, alignment).unwrap();
-                let ptr = b.allocate(layout).unwrap().as_ptr() as *const u8 as usize;
+                let ptr = b.allocate(layout).unwrap().cast::<u8>().as_ptr().addr();
                 assert_eq!(ptr % alignment, 0);
             }
 
@@ -274,8 +281,7 @@ fn alloc_slices() -> CheckResult<Vec<(u8, usize)>> {
             assert_eq!(s.len(), len);
             assert!(s.iter().all(|v| v == &val));
 
-            let range = (s.as_ptr() as usize, unsafe { s.as_ptr().add(s.len()) }
-                as usize);
+            let range = (s.as_ptr().addr(), unsafe { s.as_ptr().add(s.len()).addr() });
             for r in &allocated {
                 let no_overlap = range.1 <= r.0 || r.1 <= range.0;
                 assert!(no_overlap);
@@ -310,11 +316,11 @@ fn all_allocations_in_a_chunk() -> CheckResult<Vec<BigValue>> {
             .copied()
             .map(|val| &*std::boxed::Box::leak(b.emplace().write(val)))
             .collect();
-        let chunks: Vec<(*mut u8, usize)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
+        let chunks: Vec<NonNull<[u8]>> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         for alloc in allocated.into_iter() {
-            assert!(chunks.iter().any(|&(ptr, size)| {
-                let ptr = ptr as usize;
-                let chunk = (ptr, ptr + size);
+            assert!(chunks.iter().any(|region| {
+                let ptr = region.cast::<u8>().as_ptr().addr();
+                let chunk = (ptr, ptr + region.len());
                 contains(chunk, range(alloc))
             }));
         }
@@ -329,12 +335,15 @@ fn chunks_and_raw_chunks_are_same() -> CheckResult<Vec<BigValue>> {
         for val in values.iter().copied() {
             std::boxed::Box::leak(b.emplace().write(val));
         }
-        let raw_chunks: Vec<(_, _)> = unsafe { b.iter_allocated_chunks_raw() }.collect();
+        let raw_chunks: Vec<NonNull<[u8]>> = unsafe { b.iter_allocated_chunks_raw() }.collect();
         let chunks: Vec<&[_]> = b.iter_allocated_chunks().collect();
         assert_eq!(raw_chunks.len(), chunks.len());
-        for ((ptr, size), chunk) in raw_chunks.into_iter().zip(chunks) {
-            assert_eq!(ptr as *const _, chunk.as_ptr() as *const _);
-            assert_eq!(size, chunk.len());
+        for (region, chunk) in raw_chunks.into_iter().zip(chunks) {
+            assert_eq!(
+                region.cast::<u8>().as_ptr().cast_const(),
+                chunk.as_ptr().cast::<u8>()
+            );
+            assert_eq!(region.len(), chunk.len());
         }
         Ok(())
     })
@@ -444,8 +453,8 @@ fn layout_allocation_sequences_preserve_alignment_and_containment(
                     let layout = arbitrary_small_layout(size, align_log2);
                     if let Ok(ptr) = bump.allocate(layout) {
                         let ptr = ptr.cast::<u8>();
-                        assert_eq!(ptr.as_ptr() as usize % layout.align(), 0);
-                        let range = (ptr.as_ptr() as usize, ptr.as_ptr() as usize + layout.size());
+                        assert_eq!(ptr.as_ptr().addr() % layout.align(), 0);
+                        let range = (ptr.as_ptr().addr(), ptr.as_ptr().addr() + layout.size());
                         for other in &live_allocs {
                             assert!(!overlap(range, *other));
                         }

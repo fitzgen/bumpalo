@@ -1,5 +1,6 @@
 use alloc::alloc::{Allocator, Layout};
 use core::cell::Cell;
+use core::cmp::Ordering;
 use core::iter;
 use core::marker::PhantomData;
 use core::mem;
@@ -7,7 +8,10 @@ use core::ptr::{self, NonNull};
 use core::slice;
 
 use crate::bump::Bump;
-use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
+use crate::utils::{
+    is_pointer_aligned_to, layout_from_size_align, round_mut_ptr_down_to,
+    round_mut_ptr_up_to_unchecked, round_up_to, unchecked_next_multiple_of, NonNullRange,
+};
 
 #[repr(C)]
 #[repr(align(16))]
@@ -15,25 +19,25 @@ use crate::utils::{layout_from_size_align, round_mut_ptr_down_to, round_up_to};
 pub(crate) struct ChunkFooter {
     // Pointer to the start of this chunk allocation. This footer is always at
     // the end of the chunk.
-    pub(crate) data: NonNull<u8>,
+    data: NonNull<u8>,
 
     // The layout of this chunk's allocation.
-    pub(crate) layout: Layout,
+    layout: Layout,
 
     // Link to the previous chunk.
     //
     // Note that the last node in the `prev` linked list is the canonical empty
     // chunk, whose `prev` link points to itself.
-    pub(crate) prev: Cell<NonNull<ChunkFooter>>,
+    prev: Cell<NonNull<ChunkFooter>>,
 
     // Bump allocation finger that is always in the range `self.data..=self`.
-    pub(crate) ptr: Cell<NonNull<u8>>,
+    ptr: Cell<NonNull<u8>>,
 
     // The bytes allocated in all chunks so far, the canonical empty chunk has
     // a size of 0 and for all other chunks, `allocated_bytes` will be
     // the allocated_bytes of the current chunk plus the allocated bytes
     // of the `prev` chunk.
-    pub(crate) allocated_bytes: usize,
+    allocated_bytes: usize,
 }
 
 /// A wrapper type for the canonical, statically allocated empty chunk.
@@ -51,17 +55,17 @@ pub(crate) static EMPTY_CHUNK: EmptyChunkFooter = EmptyChunkFooter(ChunkFooter {
     layout: Layout::new::<ChunkFooter>(),
 
     // The start of the (empty) allocatable region for this chunk is itself.
-    data: unsafe { NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8) },
+    data: unsafe { NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<u8>()) },
 
     // The end of the (empty) allocatable region for this chunk is also itself.
     ptr: Cell::new(unsafe {
-        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8)
+        NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<u8>())
     }),
 
     // Invariant: the last chunk footer in all `ChunkFooter::prev` linked lists
     // is the empty chunk footer, whose `prev` points to itself.
     prev: Cell::new(unsafe {
-        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut ChunkFooter)
+        NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<ChunkFooter>())
     }),
 
     // Empty chunks count as 0 allocated bytes in an arena.
@@ -75,20 +79,295 @@ impl EmptyChunkFooter {
 }
 
 impl ChunkFooter {
-    // Returns the start and length of the currently allocated region of this
-    // chunk.
-    pub(crate) fn as_raw_parts(&self) -> (*const u8, usize) {
-        let data = self.data.as_ptr() as *const u8;
-        let ptr = self.ptr.get().as_ptr() as *const u8;
-        debug_assert!(data <= ptr);
-        debug_assert!(ptr <= self as *const ChunkFooter as *const u8);
-        let len = unsafe { (self as *const ChunkFooter as *const u8).offset_from(ptr) as usize };
-        (ptr, len)
+    #[inline]
+    pub(crate) fn data(&self) -> NonNull<u8> {
+        self.data
+    }
+
+    #[inline]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    #[inline]
+    pub(crate) fn previous(&self) -> NonNull<ChunkFooter> {
+        self.prev.get()
+    }
+
+    #[inline]
+    pub(crate) fn take_previous(&self) -> NonNull<ChunkFooter> {
+        self.prev.replace(EMPTY_CHUNK.get())
+    }
+
+    #[inline]
+    pub(crate) fn bump_ptr(&self) -> NonNull<u8> {
+        let ptr = self.ptr.get();
+        debug_assert!(self.chunk_range().contains(ptr));
+        ptr
+    }
+
+    #[inline]
+    pub(crate) fn set_bump_ptr(&self, ptr: NonNull<u8>) {
+        debug_assert!(self.chunk_range().contains(ptr));
+        self.ptr.set(ptr);
+    }
+
+    #[inline]
+    pub(crate) fn is_last_allocation(&self, ptr: NonNull<u8>) -> bool {
+        self.bump_ptr() == ptr
+    }
+
+    /// Rewind the bump pointer after the current allocation has been proven
+    /// to be the allocation being resized.
+    ///
+    /// # Safety
+    ///
+    /// `delta` must advance the current bump pointer to a location within this
+    /// chunk that satisfies the chunk's minimum alignment.
+    #[inline]
+    pub(crate) unsafe fn rewind_bump_ptr(&self, delta: usize) -> NonNull<u8> {
+        let ptr = self.bump_ptr().as_ptr().add(delta);
+        let ptr = NonNull::new_unchecked(ptr);
+        self.set_bump_ptr(ptr);
+        ptr
+    }
+
+    /// Rewind the bump pointer after deallocating the current allocation.
+    ///
+    /// # Safety
+    ///
+    /// The current bump pointer must be the start of a valid, live allocation
+    /// with the given layout.
+    #[inline]
+    pub(crate) unsafe fn rewind_bump_ptr_after_dealloc<const MIN_ALIGN: usize>(
+        &self,
+        layout: Layout,
+    ) -> NonNull<u8> {
+        let ptr = self.bump_ptr().as_ptr().add(layout.size());
+        let ptr = round_mut_ptr_up_to_unchecked(ptr, MIN_ALIGN);
+        let ptr = NonNull::new_unchecked(ptr);
+        self.set_bump_ptr(ptr);
+        ptr
+    }
+
+    #[inline]
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes
+    }
+
+    #[inline(always)]
+    fn chunk_range(&self) -> NonNullRange {
+        NonNullRange::new(self.data(), NonNull::from(self).cast::<u8>())
+    }
+
+    /// Try to allocate from this chunk's remaining bump space.
+    #[inline(always)]
+    pub(crate) fn try_alloc_layout<const MIN_ALIGN: usize>(
+        &self,
+        layout: Layout,
+    ) -> Option<NonNull<u8>> {
+        let ptr = self.bump_ptr().as_ptr();
+        let start = self.data().as_ptr();
+        let chunk_range = self.chunk_range();
+        debug_assert!(
+            chunk_range.contains(self.bump_ptr()),
+            "start pointer {start:#p} should be less than or equal to bump pointer {ptr:#p}"
+        );
+        debug_assert!(
+            is_pointer_aligned_to(ptr, MIN_ALIGN),
+            "bump pointer {ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
+        );
+
+        // This `match` should be boiled away by LLVM: `MIN_ALIGN` is a
+        // constant and the layout's alignment is also constant in practice
+        // after inlining.
+        let aligned_ptr = match layout.align().cmp(&MIN_ALIGN) {
+            Ordering::Less => {
+                // We need to round the size up to a multiple of `MIN_ALIGN`
+                // to preserve the minimum alignment. This might overflow
+                // since we cannot rely on `Layout`'s guarantees.
+                let aligned_size = round_up_to(layout.size(), MIN_ALIGN)?;
+
+                let capacity = chunk_range.distance_from_start(self.bump_ptr());
+                if aligned_size > capacity {
+                    return None;
+                }
+
+                ptr.wrapping_sub(aligned_size)
+            }
+            Ordering::Equal => {
+                // `Layout` guarantees that rounding the size up to its
+                // align cannot overflow (but does not guarantee that the
+                // size is initially a multiple of the alignment, which is
+                // why we need to do this rounding).
+                let aligned_size =
+                    unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
+
+                let capacity = chunk_range.distance_from_start(self.bump_ptr());
+                if aligned_size > capacity {
+                    return None;
+                }
+
+                ptr.wrapping_sub(aligned_size)
+            }
+            Ordering::Greater => {
+                // `Layout` guarantees that rounding the size up to its
+                // align cannot overflow (but does not guarantee that the
+                // size is initially a multiple of the alignment, which is
+                // why we need to do this rounding).
+                let aligned_size =
+                    unsafe { unchecked_next_multiple_of(layout.size(), layout.align()) };
+
+                let aligned_ptr = round_mut_ptr_down_to(ptr, layout.align());
+                let aligned_ptr_nonnull = NonNull::new(aligned_ptr)?;
+                let capacity = if chunk_range.contains(aligned_ptr_nonnull) {
+                    chunk_range.distance_from_start(aligned_ptr_nonnull)
+                } else {
+                    return None;
+                };
+                if aligned_size > capacity {
+                    return None;
+                }
+
+                aligned_ptr.wrapping_sub(aligned_size)
+            }
+        };
+
+        debug_assert!(
+            is_pointer_aligned_to(aligned_ptr, layout.align()),
+            "pointer {aligned_ptr:#p} should be aligned to layout alignment of {:#}",
+            layout.align()
+        );
+        debug_assert!(
+            is_pointer_aligned_to(aligned_ptr, MIN_ALIGN),
+            "pointer {aligned_ptr:#p} should be aligned to minimum alignment of {:#}",
+            MIN_ALIGN
+        );
+        debug_assert!(
+            NonNull::new(aligned_ptr).map_or(false, |ptr| chunk_range.contains(ptr))
+                && aligned_ptr <= ptr,
+            "pointer {aligned_ptr:#p} should be in range {start:#p}..{ptr:#p}"
+        );
+
+        debug_assert!(!aligned_ptr.is_null());
+        let aligned_ptr = NonNull::new(aligned_ptr)?;
+
+        self.set_bump_ptr(aligned_ptr);
+        Some(aligned_ptr)
+    }
+
+    /// Returns this chunk's currently allocated region as a raw slice.
+    ///
+    /// The region can contain uninitialized padding, so callers must not turn
+    /// it into a reference without separately establishing that all bytes are
+    /// initialized and that the required aliasing guarantees hold.
+    pub(crate) fn allocated_region(&self) -> NonNull<[u8]> {
+        let data = self.data().as_ptr();
+        let ptr = self.bump_ptr();
+        debug_assert!(data <= ptr.as_ptr());
+        debug_assert!(ptr.as_ptr().cast_const() <= core::ptr::from_ref(self).cast::<u8>());
+        let range = NonNullRange::new(ptr, NonNull::from(self).cast::<u8>());
+        let len = range.len();
+        NonNull::slice_from_raw_parts(ptr, len)
     }
 
     /// Is this chunk the last empty chunk?
     pub(crate) fn is_empty(&self) -> bool {
         ptr::eq(self, EMPTY_CHUNK.get().as_ptr())
+    }
+
+    /// Reset a chunk footer after retaining it for reuse.
+    ///
+    /// # Safety
+    ///
+    /// `footer` must point to a live, initialized footer that is exclusively
+    /// accessible for the duration of this operation.
+    #[inline]
+    pub(crate) unsafe fn reset_for_reuse(mut footer: NonNull<ChunkFooter>) {
+        let footer_ref = footer.as_ref();
+        footer_ref.ptr.set(footer.cast());
+        let allocated_bytes = footer_ref.layout.size() - FOOTER_SIZE;
+        footer.as_mut().allocated_bytes = allocated_bytes;
+    }
+
+    /// Reset a chunk footer to a retained previous footer.
+    ///
+    /// # Safety
+    ///
+    /// `footer` and `previous` must point to distinct live, initialized footers.
+    /// `footer` must be exclusively accessible for the duration of this operation,
+    /// and `previous` must remain live and accessible while its accounting is read.
+    #[inline]
+    pub(crate) unsafe fn reset_to_previous(
+        mut footer: NonNull<ChunkFooter>,
+        previous: NonNull<ChunkFooter>,
+    ) {
+        let allocated_bytes = {
+            let footer_ref = footer.as_ref();
+            footer_ref.prev.set(previous);
+            footer_ref.ptr.set(footer.cast());
+            footer_ref.layout.size() - FOOTER_SIZE + previous.as_ref().allocated_bytes
+        };
+        footer.as_mut().allocated_bytes = allocated_bytes;
+    }
+
+    /// Initialize a footer in an allocated chunk.
+    ///
+    /// # Safety
+    ///
+    /// `data` must be the non-null pointer returned for `layout`, and
+    /// `new_size_without_footer` must place the footer within that allocation,
+    /// with enough space for a `ChunkFooter` at that offset. The footer address
+    /// must be properly aligned, and `prev` must point to a live footer.
+    #[inline]
+    pub(crate) unsafe fn initialize_at<const MIN_ALIGN: usize>(
+        data: NonNull<u8>,
+        layout: Layout,
+        new_size_without_footer: usize,
+        prev: NonNull<ChunkFooter>,
+    ) -> NonNull<ChunkFooter> {
+        // The `ChunkFooter` is at the end of the chunk.
+        let footer_ptr = data.as_ptr().add(new_size_without_footer);
+        debug_assert_eq!(data.as_ptr().addr() % layout.align(), 0);
+        debug_assert_eq!(footer_ptr.addr() % CHUNK_ALIGN, 0);
+        let footer_ptr = footer_ptr.cast::<ChunkFooter>();
+        let range = NonNullRange::new(data, NonNull::new_unchecked(footer_ptr.cast()));
+
+        // The bump pointer is initialized to the end of the range we will bump
+        // out of, rounded down to the minimum alignment. It is the
+        // `NewChunkMemoryDetails` constructor's responsibility to ensure that
+        // even after this rounding we have enough non-zero capacity in the
+        // chunk.
+        let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
+        debug_assert_eq!(ptr.addr() % MIN_ALIGN, 0);
+        debug_assert!(
+            range.contains(NonNull::new_unchecked(ptr)),
+            "bump pointer {ptr:#p} should still be greater than or equal to the \
+             start of the bump chunk {data:#p}"
+        );
+        debug_assert_eq!(
+            range.distance_from_start(NonNull::new_unchecked(ptr)),
+            new_size_without_footer
+        );
+
+        let ptr = Cell::new(NonNull::new_unchecked(ptr));
+
+        // The `allocated_bytes` of a new chunk counts the total size
+        // of the chunks, not how much of the chunks are used.
+        let allocated_bytes = prev.as_ref().allocated_bytes() + new_size_without_footer;
+
+        ptr::write(
+            footer_ptr,
+            ChunkFooter {
+                data,
+                layout,
+                prev: Cell::new(prev),
+                ptr,
+                allocated_bytes,
+            },
+        );
+
+        NonNull::new_unchecked(footer_ptr)
     }
 }
 
@@ -112,11 +391,8 @@ pub(crate) unsafe fn dealloc_chunks_until_stop<A: Allocator>(
              `Bump::reset_to_raw_checkpoint` invocation."
         );
         let f = current_chunk;
-        current_chunk = f.as_ref().prev.get();
-        allocator.deallocate(
-            NonNull::new_unchecked(f.as_ref().data.as_ptr()),
-            f.as_ref().layout,
-        );
+        current_chunk = f.as_ref().previous();
+        allocator.deallocate(f.as_ref().data(), f.as_ref().layout());
     }
 }
 
@@ -194,48 +470,12 @@ pub(crate) unsafe fn new_chunk<const MIN_ALIGN: usize, A: Allocator>(
     debug_assert!(size >= requested_layout.size());
 
     let data = allocator.allocate(layout).ok()?.cast::<u8>();
-
-    // The `ChunkFooter` is at the end of the chunk.
-    let footer_ptr = data.as_ptr().add(new_size_without_footer);
-    debug_assert_eq!((data.as_ptr() as usize) % align, 0);
-    debug_assert_eq!(footer_ptr as usize % CHUNK_ALIGN, 0);
-    let footer_ptr = footer_ptr as *mut ChunkFooter;
-
-    // The bump pointer is initialized to the end of the range we will bump
-    // out of, rounded down to the minimum alignment. It is the
-    // `NewChunkMemoryDetails` constructor's responsibility to ensure that
-    // even after this rounding we have enough non-zero capacity in the
-    // chunk.
-    let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
-    debug_assert_eq!(ptr as usize % MIN_ALIGN, 0);
-    debug_assert!(
-        data.as_ptr() <= ptr,
-        "bump pointer {ptr:#p} should still be greater than or equal to the \
-         start of the bump chunk {data:#p}"
-    );
-    debug_assert_eq!(
-        (ptr as usize) - (data.as_ptr() as usize),
-        new_size_without_footer
-    );
-
-    let ptr = Cell::new(NonNull::new_unchecked(ptr));
-
-    // The `allocated_bytes` of a new chunk counts the total size
-    // of the chunks, not how much of the chunks are used.
-    let allocated_bytes = prev.as_ref().allocated_bytes + new_size_without_footer;
-
-    ptr::write(
-        footer_ptr,
-        ChunkFooter {
-            data,
-            layout,
-            prev: Cell::new(prev),
-            ptr,
-            allocated_bytes,
-        },
-    );
-
-    Some(NonNull::new_unchecked(footer_ptr))
+    Some(ChunkFooter::initialize_at::<MIN_ALIGN>(
+        data,
+        layout,
+        new_size_without_footer,
+        prev,
+    ))
 }
 
 impl NewChunkMemoryDetails {
@@ -321,8 +561,9 @@ impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
 
     fn next(&mut self) -> Option<Self::Item> {
         unsafe {
-            let (ptr, len) = self.raw.next()?;
-            let slice = slice::from_raw_parts(ptr as *const mem::MaybeUninit<u8>, len);
+            let region = self.raw.next()?;
+            let ptr = region.cast::<mem::MaybeUninit<u8>>().as_ptr().cast_const();
+            let slice = slice::from_raw_parts(ptr, region.len());
             Some(slice)
         }
     }
@@ -330,8 +571,8 @@ impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
 
 impl<'a, const MIN_ALIGN: usize> iter::FusedIterator for ChunkIter<'a, MIN_ALIGN> {}
 
-/// An iterator over raw pointers to chunks of allocated memory that this
-/// arena has bump allocated into.
+/// An iterator over raw slices of chunks of allocated memory that this arena
+/// has bump allocated into.
 ///
 /// See [`ChunkIter`] for details regarding the returned chunks.
 ///
@@ -348,18 +589,18 @@ pub struct ChunkRawIter<'a, const MIN_ALIGN: usize = 1> {
 }
 
 impl<const MIN_ALIGN: usize> Iterator for ChunkRawIter<'_, MIN_ALIGN> {
-    type Item = (*mut u8, usize);
+    type Item = NonNull<[u8]>;
 
     #[inline]
-    fn next(&mut self) -> Option<(*mut u8, usize)> {
+    fn next(&mut self) -> Option<NonNull<[u8]>> {
         unsafe {
             let foot = self.footer.as_ref();
             if foot.is_empty() {
                 return None;
             }
-            let (ptr, len) = foot.as_raw_parts();
-            self.footer = foot.prev.get();
-            Some((ptr as *mut u8, len))
+            let region = foot.allocated_region();
+            self.footer = foot.previous();
+            Some(region)
         }
     }
 }
