@@ -101,11 +101,14 @@ impl ChunkFooter {
 
     #[inline]
     pub(crate) fn bump_ptr(&self) -> NonNull<u8> {
-        self.ptr.get()
+        let ptr = self.ptr.get();
+        debug_assert!(self.chunk_range().contains(ptr));
+        ptr
     }
 
     #[inline]
     pub(crate) fn set_bump_ptr(&self, ptr: NonNull<u8>) {
+        debug_assert!(self.chunk_range().contains(ptr));
         self.ptr.set(ptr);
     }
 
