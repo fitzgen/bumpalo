@@ -55,17 +55,17 @@ pub(crate) static EMPTY_CHUNK: EmptyChunkFooter = EmptyChunkFooter(ChunkFooter {
     layout: Layout::new::<ChunkFooter>(),
 
     // The start of the (empty) allocatable region for this chunk is itself.
-    data: unsafe { NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8) },
+    data: unsafe { NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<u8>()) },
 
     // The end of the (empty) allocatable region for this chunk is also itself.
     ptr: Cell::new(unsafe {
-        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut u8)
+        NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<u8>())
     }),
 
     // Invariant: the last chunk footer in all `ChunkFooter::prev` linked lists
     // is the empty chunk footer, whose `prev` points to itself.
     prev: Cell::new(unsafe {
-        NonNull::new_unchecked(&EMPTY_CHUNK as *const EmptyChunkFooter as *mut ChunkFooter)
+        NonNull::new_unchecked((&raw const EMPTY_CHUNK).cast_mut().cast::<ChunkFooter>())
     }),
 
     // Empty chunks count as 0 allocated bytes in an arena.
@@ -262,7 +262,7 @@ impl ChunkFooter {
         let data = self.data().as_ptr();
         let ptr = self.bump_ptr();
         debug_assert!(data <= ptr.as_ptr());
-        debug_assert!((ptr.as_ptr() as *const u8) <= self as *const ChunkFooter as *const u8);
+        debug_assert!(ptr.as_ptr().cast_const() <= core::ptr::from_ref(self).cast::<u8>());
         let range = NonNullRange::new(ptr, NonNull::from(self).cast::<u8>());
         let len = range.len();
         NonNull::slice_from_raw_parts(ptr, len)
@@ -325,8 +325,8 @@ impl ChunkFooter {
     ) -> NonNull<ChunkFooter> {
         // The `ChunkFooter` is at the end of the chunk.
         let footer_ptr = data.as_ptr().add(new_size_without_footer);
-        debug_assert_eq!((data.as_ptr() as usize) % layout.align(), 0);
-        debug_assert_eq!(footer_ptr as usize % CHUNK_ALIGN, 0);
+        debug_assert_eq!(data.as_ptr().addr() % layout.align(), 0);
+        debug_assert_eq!(footer_ptr.addr() % CHUNK_ALIGN, 0);
         let footer_ptr = footer_ptr.cast::<ChunkFooter>();
         let range = NonNullRange::new(data, NonNull::new_unchecked(footer_ptr.cast()));
 
@@ -336,7 +336,7 @@ impl ChunkFooter {
         // even after this rounding we have enough non-zero capacity in the
         // chunk.
         let ptr = round_mut_ptr_down_to(footer_ptr.cast::<u8>(), MIN_ALIGN);
-        debug_assert_eq!(ptr as usize % MIN_ALIGN, 0);
+        debug_assert_eq!(ptr.addr() % MIN_ALIGN, 0);
         debug_assert!(
             range.contains(NonNull::new_unchecked(ptr)),
             "bump pointer {ptr:#p} should still be greater than or equal to the \
@@ -559,7 +559,7 @@ impl<'a, const MIN_ALIGN: usize> Iterator for ChunkIter<'a, MIN_ALIGN> {
     fn next(&mut self) -> Option<Self::Item> {
         unsafe {
             let region = self.raw.next()?;
-            let ptr = region.cast::<u8>().as_ptr() as *const mem::MaybeUninit<u8>;
+            let ptr = region.cast::<mem::MaybeUninit<u8>>().as_ptr().cast_const();
             let slice = slice::from_raw_parts(ptr, region.len());
             Some(slice)
         }

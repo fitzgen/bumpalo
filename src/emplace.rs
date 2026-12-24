@@ -35,7 +35,7 @@ pub struct Emplace<'a, T, const MIN_ALIGN: usize, A: Allocator = alloc::alloc::G
 impl<T, const MIN_ALIGN: usize, A: Allocator> fmt::Debug for Emplace<'_, T, MIN_ALIGN, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Emplace")
-            .field("ptr", &(self.as_uninit() as *const MaybeUninit<T>))
+            .field("ptr", &core::ptr::from_ref(self.as_uninit()))
             .finish()
     }
 }

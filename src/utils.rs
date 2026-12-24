@@ -40,7 +40,7 @@ pub(crate) fn round_down_to(n: usize, divisor: usize) -> usize {
 pub(crate) fn round_mut_ptr_down_to(ptr: *mut u8, divisor: usize) -> *mut u8 {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    ptr.wrapping_sub(ptr as usize & (divisor - 1))
+    ptr.wrapping_sub(ptr.addr() & (divisor - 1))
 }
 
 /// A range of raw byte pointers within one allocation.
@@ -68,7 +68,7 @@ impl NonNullRange {
     #[inline]
     pub(crate) fn distance_from_start(self, ptr: NonNull<u8>) -> usize {
         debug_assert!(self.contains(ptr));
-        (ptr.as_ptr() as usize).wrapping_sub(self.start.as_ptr() as usize)
+        ptr.as_ptr().addr().wrapping_sub(self.start.as_ptr().addr())
     }
 
     #[inline]
@@ -86,8 +86,8 @@ impl NonNullRange {
 pub(crate) unsafe fn round_mut_ptr_up_to_unchecked(ptr: *mut u8, divisor: usize) -> *mut u8 {
     debug_assert!(divisor > 0);
     debug_assert!(divisor.is_power_of_two());
-    let aligned = unchecked_next_multiple_of(ptr as usize, divisor);
-    let delta = aligned - (ptr as usize);
+    let aligned = unchecked_next_multiple_of(ptr.addr(), divisor);
+    let delta = aligned - ptr.addr();
     ptr.add(delta)
 }
 

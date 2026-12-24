@@ -852,7 +852,7 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
                 .next()?;
 
             debug_assert_eq!(
-                new_footer.as_ref().data().as_ptr() as usize % layout.align(),
+                new_footer.as_ref().data().as_ptr().addr() % layout.align(),
                 0
             );
 

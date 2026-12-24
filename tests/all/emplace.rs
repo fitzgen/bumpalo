@@ -76,7 +76,7 @@ enum EmplaceSliceOp {
 struct EmplaceSliceProgram(Vec<EmplaceSliceOp>);
 
 fn range_of<T>(p: *const T, len: usize) -> (usize, usize) {
-    let start = p as usize;
+    let start = p.addr();
     let end = start + mem::size_of::<T>() * len;
     (start, end)
 }
@@ -196,7 +196,7 @@ fn growing_place_drop_preserves_intervening_allocation() {
     place.push(1);
 
     let survivor = std::boxed::Box::leak(bump.emplace().write(42_u64));
-    let survivor_range = range_of(survivor as *const u64, 1);
+    let survivor_range = range_of(std::ptr::from_mut(survivor).cast_const(), 1);
 
     place.reserve_exact(256);
     drop(place);
@@ -234,8 +234,11 @@ fn emplace_single_roundtrip() -> CheckResult<Vec<u64>> {
         for v in values {
             let r = std::boxed::Box::leak(bump.emplace().write(*v));
             assert_eq!(*r, *v);
-            let rng = range_of(r as *const u64, 1);
-            assert_eq!(r as *const u64 as usize % mem::align_of::<u64>(), 0);
+            let rng = range_of(std::ptr::from_mut(r).cast_const(), 1);
+            assert_eq!(
+                std::ptr::from_mut(r).cast_const().addr() % mem::align_of::<u64>(),
+                0
+            );
             for prev in &ranges {
                 assert!(!ranges_overlap(rng, *prev));
             }
@@ -252,7 +255,10 @@ fn try_emplace_single_roundtrip() -> CheckResult<Vec<u32>> {
         for v in values {
             let r = std::boxed::Box::leak(bump.try_emplace().unwrap().write(*v));
             assert_eq!(*r, *v);
-            assert_eq!(r as *const u32 as usize % mem::align_of::<u32>(), 0);
+            assert_eq!(
+                std::ptr::from_mut(r).cast_const().addr() % mem::align_of::<u32>(),
+                0
+            );
         }
         Ok(())
     })
@@ -417,15 +423,15 @@ fn heterogeneous_emplace_no_overlap() -> CheckResult<Vec<NoOverlapOp>> {
         for (i, op) in ops.iter().enumerate() {
             let range = match op {
                 NoOverlapOp::EmplaceU32 => {
-                    let r = std::boxed::Box::leak(bump.emplace().write(i as u32));
-                    range_of(r as *const u32, 1)
+                    let r = std::boxed::Box::leak(bump.emplace().write(u32::try_from(i).unwrap()));
+                    range_of(std::ptr::from_mut(r).cast_const(), 1)
                 }
                 NoOverlapOp::EmplaceU64 => {
-                    let r = std::boxed::Box::leak(bump.emplace().write(i as u64));
-                    range_of(r as *const u64, 1)
+                    let r = std::boxed::Box::leak(bump.emplace().write(u64::try_from(i).unwrap()));
+                    range_of(std::ptr::from_mut(r).cast_const(), 1)
                 }
                 NoOverlapOp::EmplaceSliceWithCapacity => {
-                    let data = [i as u8; 4];
+                    let data = [u8::try_from(i % (usize::from(u8::MAX) + 1)).unwrap(); 4];
                     let r = std::boxed::Box::leak(
                         bump.emplace_slice_with_capacity(4).clone_slice(&data),
                     );
@@ -486,7 +492,7 @@ fn emplace_slice_deallocates_on_drop() -> CheckResult<Vec<u8>> {
     check().run(|lens: &Vec<u8>| -> Result<(), String> {
         let bump = Bump::new();
         for len in lens {
-            let len = (*len as usize) % 16;
+            let len = usize::from(*len) % 16;
             if len == 0 {
                 continue;
             }
@@ -515,7 +521,7 @@ fn alignment_single_values() -> CheckResult<Vec<u64>> {
                 let bump = Bump::builder().min_align::<$align>().build();
                 for v in values {
                     let r = std::boxed::Box::leak(bump.emplace().write(*v));
-                    let ptr = r as *const u64 as usize;
+                    let ptr = std::ptr::from_mut(r).cast_const().addr();
                     assert_eq!(ptr % mem::align_of::<u64>(), 0);
                     assert_eq!(ptr % $align, 0);
                     assert_eq!(*r, *v);
@@ -541,7 +547,7 @@ fn alignment_slices() -> CheckResult<Vec<Vec<u32>>> {
                     let r = bump
                         .emplace_slice_with_capacity(slice.len())
                         .clone_slice(slice);
-                    let ptr = r.as_ptr() as usize;
+                    let ptr = r.as_ptr().addr();
                     assert_eq!(ptr % mem::align_of::<u32>(), 0);
                     assert_eq!(ptr % $align, 0);
                     assert_eq!(&*r, slice.as_slice());
@@ -602,7 +608,7 @@ fn extend_from_slice() -> CheckResult<(Vec<u8>, Vec<u8>)> {
 fn issue_330_emplace_slice_clone_copyable_grows() {
     for &(capacity, len) in &[(1, 2), (1, 10), (4, 6), (4, 8), (4, 100), (16, 17)] {
         let bump = Bump::new();
-        let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
+        let data: Vec<u8> = (0..len).map(|i| u8::try_from(i).unwrap()).collect();
         let place = bump.emplace_slice_with_capacity::<u8>(capacity);
         let result = place.clone_slice(&data);
         assert_eq!(&*result, data.as_slice());
@@ -654,12 +660,12 @@ fn zero_length_slice_allocations_do_not_consume_space() {
     let ptr2 = b
         .emplace_slice_with_capacity(0)
         .write_iter(repeat(42u64).take(0));
-    assert_eq!(ptr2.as_ptr() as usize % mem::align_of::<u64>(), 0);
+    assert_eq!(ptr2.as_ptr().addr() % mem::align_of::<u64>(), 0);
 
     let ptr3 = b.allocate(u8_layout).unwrap().cast::<u8>();
     assert_eq!(
-        ptr1.as_ptr() as usize,
-        (ptr3.as_ptr() as usize) + b.min_align().max(u8_layout.align()),
+        ptr1.as_ptr().addr(),
+        ptr3.as_ptr().addr() + b.min_align().max(u8_layout.align()),
     );
 }
 

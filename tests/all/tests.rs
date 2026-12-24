@@ -24,7 +24,7 @@ fn can_iterate_over_allocated_things() {
     for i in 0..MAX {
         let this = std::boxed::Box::leak(bump.emplace().write(i));
         assert_eq!(*this, i);
-        let this = this as *const _ as usize;
+        let this = std::ptr::from_mut(this).cast_const().addr();
 
         if match last {
             Some(last) if last - mem::size_of::<u64>() == this => false,
@@ -42,12 +42,12 @@ fn can_iterate_over_allocated_things() {
         last = Some(this);
     }
 
-    let mut seen = vec![false; MAX as usize];
+    let mut seen = vec![false; usize::try_from(MAX).unwrap()];
 
     // Safe because we always allocated objects of the same type in this arena,
     // and their size >= their align.
     for ch in bump.iter_allocated_chunks() {
-        let chunk_end = ch.as_ptr() as usize + ch.len();
+        let chunk_end = ch.as_ptr().addr() + ch.len();
         println!("iter chunk ending @ {:#x}", chunk_end);
         assert_eq!(
             chunk_ends.pop().unwrap(),
@@ -60,7 +60,7 @@ fn can_iterate_over_allocated_things() {
         assert!(after.is_empty());
         for i in mid {
             assert!(*i < MAX, "{} < {} (aka {:x} < {:x})", i, MAX, i, MAX);
-            seen[*i as usize] = true;
+            seen[usize::try_from(*i).unwrap()] = true;
         }
     }
 
@@ -73,7 +73,7 @@ fn can_iterate_over_allocated_things() {
 fn oom_instead_of_bump_pointer_overflow() {
     let bump = Bump::new();
     let x = std::boxed::Box::leak(bump.emplace().write(0_u8));
-    let p = x as *mut u8 as usize;
+    let p = std::ptr::from_mut(x).addr();
 
     // Prevent bump from allocating a new chunk.
     bump.set_allocation_limit(Some(bump.allocated_bytes()));
@@ -199,12 +199,14 @@ fn test_reset() {
     assert!(b.iter_allocated_chunks().count() > 1);
 
     let last_chunk = b.iter_allocated_chunks().next().unwrap();
-    let start = last_chunk.as_ptr() as usize;
+    let start = last_chunk.as_ptr().addr();
     let end = start + last_chunk.len();
     b.reset();
     assert_eq!(
         end - mem::size_of::<u64>(),
-        std::boxed::Box::leak(b.emplace().write(0u64)) as *const u64 as usize
+        std::ptr::from_mut(std::boxed::Box::leak(b.emplace().write(0u64)))
+            .cast_const()
+            .addr()
     );
     assert_eq!(b.iter_allocated_chunks().count(), 1);
 }
@@ -217,7 +219,7 @@ fn test_alignment() {
 
         for _ in 0..1024 {
             let ptr = b.allocate(layout).unwrap().as_ptr();
-            assert_eq!(ptr as *const u8 as usize % alignment, 0);
+            assert_eq!(ptr.cast::<u8>().addr() % alignment, 0);
         }
     }
 }

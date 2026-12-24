@@ -4,6 +4,6 @@ use bumpalo::Bump;
 fn try_with_capacity_too_large() {
     // Shouldn't panic even though the capacity is too large for a `Layout`.
     let _ = Bump::builder()
-        .capacity(isize::MAX as usize + 1)
+        .capacity(usize::try_from(isize::MAX).unwrap() + 1)
         .try_build();
 }
