@@ -9,8 +9,8 @@ use core::slice;
 
 use crate::bump::Bump;
 use crate::utils::{
-    is_pointer_aligned_to, layout_from_size_align, round_mut_ptr_down_to, round_up_to,
-    unchecked_next_multiple_of, NonNullRange,
+    is_pointer_aligned_to, layout_from_size_align, round_mut_ptr_down_to,
+    round_mut_ptr_up_to_unchecked, round_up_to, unchecked_next_multiple_of, NonNullRange,
 };
 
 #[repr(C)]
@@ -107,6 +107,44 @@ impl ChunkFooter {
     #[inline]
     pub(crate) fn set_bump_ptr(&self, ptr: NonNull<u8>) {
         self.ptr.set(ptr);
+    }
+
+    #[inline]
+    pub(crate) fn is_last_allocation(&self, ptr: NonNull<u8>) -> bool {
+        self.bump_ptr() == ptr
+    }
+
+    /// Rewind the bump pointer after the current allocation has been proven
+    /// to be the allocation being resized.
+    ///
+    /// # Safety
+    ///
+    /// `delta` must advance the current bump pointer to a location within this
+    /// chunk that satisfies the chunk's minimum alignment.
+    #[inline]
+    pub(crate) unsafe fn rewind_bump_ptr(&self, delta: usize) -> NonNull<u8> {
+        let ptr = self.bump_ptr().as_ptr().add(delta);
+        let ptr = NonNull::new_unchecked(ptr);
+        self.set_bump_ptr(ptr);
+        ptr
+    }
+
+    /// Rewind the bump pointer after deallocating the current allocation.
+    ///
+    /// # Safety
+    ///
+    /// The current bump pointer must be the start of a valid, live allocation
+    /// with the given layout.
+    #[inline]
+    pub(crate) unsafe fn rewind_bump_ptr_after_dealloc<const MIN_ALIGN: usize>(
+        &self,
+        layout: Layout,
+    ) -> NonNull<u8> {
+        let ptr = self.bump_ptr().as_ptr().add(layout.size());
+        let ptr = round_mut_ptr_up_to_unchecked(ptr, MIN_ALIGN);
+        let ptr = NonNull::new_unchecked(ptr);
+        self.set_bump_ptr(ptr);
+        ptr
     }
 
     #[inline]

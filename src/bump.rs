@@ -17,8 +17,8 @@ use crate::chunk::{
     NewChunkMemoryDetails, DEFAULT_CHUNK_SIZE_WITHOUT_FOOTER, FOOTER_SIZE,
 };
 use crate::utils::{
-    dangling_for_align, is_pointer_aligned_to, layout_from_size_align, round_down_to,
-    round_mut_ptr_up_to_unchecked, round_up_to, NonNullRange,
+    dangling_for_align, is_pointer_aligned_to, layout_from_size_align, round_down_to, round_up_to,
+    NonNullRange,
 };
 use crate::BumpBuilder;
 #[cfg(feature = "emplace")]
@@ -1026,9 +1026,10 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     #[inline]
     fn is_last_allocation(&self, ptr: NonNull<u8>) -> bool {
         unsafe {
-            let footer = self.current_chunk_footer.get();
-            let footer = footer.as_ref();
-            footer.bump_ptr() == ptr
+            self.current_chunk_footer
+                .get()
+                .as_ref()
+                .is_last_allocation(ptr)
         }
     }
 
@@ -1037,16 +1038,12 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
         // If the pointer is the last allocation we made, we can reuse the bytes,
         // otherwise they are simply leaked -- at least until somebody calls reset().
         if self.is_last_allocation(ptr) {
-            let ptr = self.current_chunk_footer.get().as_ref().bump_ptr();
-            let ptr = ptr.as_ptr().add(layout.size());
-
-            let ptr = round_mut_ptr_up_to_unchecked(ptr, MIN_ALIGN);
+            let footer = self.current_chunk_footer.get().as_ref();
+            let ptr = footer.rewind_bump_ptr_after_dealloc::<MIN_ALIGN>(layout);
             debug_assert!(
-                is_pointer_aligned_to(ptr, MIN_ALIGN),
+                is_pointer_aligned_to(ptr.as_ptr(), MIN_ALIGN),
                 "bump pointer {ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
             );
-            let ptr = NonNull::new_unchecked(ptr);
-            self.current_chunk_footer.get().as_ref().set_bump_ptr(ptr);
         }
     }
 }
@@ -1154,12 +1151,11 @@ unsafe impl<const MIN_ALIGN: usize, A: Allocator> Allocator for Bump<MIN_ALIGN, 
 
                 // NB: new_ptr is aligned, because ptr *has to* be aligned, and we
                 // made sure delta is aligned.
-                let new_ptr = NonNull::new_unchecked(footer.bump_ptr().as_ptr().add(delta));
+                let new_ptr = footer.rewind_bump_ptr(delta);
                 debug_assert!(
                     is_pointer_aligned_to(new_ptr.as_ptr(), MIN_ALIGN),
                     "bump pointer {new_ptr:#p} should be aligned to the minimum alignment of {MIN_ALIGN:#x}"
                 );
-                footer.set_bump_ptr(new_ptr);
 
                 // NB: we know it is non-overlapping because of the size check
                 // in the `if` condition.
