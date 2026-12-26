@@ -243,6 +243,18 @@ fn test_extend_from_slices_copy() {
     assert_eq!(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], vec.as_slice());
 }
 
+#[test]
+#[should_panic(expected = "capacity overflow")]
+fn extend_from_slices_copy_length_overflow() {
+    let bump = Bump::new();
+    let mut vec = Vec::new_in(&bump);
+
+    // Zero-sized elements let the total length overflow without needing
+    // `usize::MAX` bytes of input.
+    let max_len = [(); usize::MAX];
+    vec.extend_from_slices_copy(&[&max_len[..], &[()]]);
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn test_vec_write() {

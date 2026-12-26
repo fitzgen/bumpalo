@@ -2097,7 +2097,10 @@ impl<'bump, T: 'bump + Copy> Vec<'bump, T> {
     pub fn extend_from_slices_copy(&mut self, slices: &[&[T]]) {
         // Reserve the total amount of capacity we'll need to safely append the aggregated contents
         // of each slice in `slices`.
-        let capacity_to_reserve: usize = slices.iter().map(|slice| slice.len()).sum();
+        let capacity_to_reserve = slices
+            .iter()
+            .try_fold(0_usize, |total, slice| total.checked_add(slice.len()))
+            .expect("capacity overflow");
         self.reserve(capacity_to_reserve);
 
         // SAFETY:
@@ -2422,6 +2425,7 @@ impl<'bump, T: 'bump> Vec<'bump, T> {
         Splice {
             drain: self.drain(range),
             replace_with: replace_with.into_iter(),
+            bump: PhantomData,
         }
     }
 }
@@ -2799,7 +2803,27 @@ where
 {
     drain: Drain<'a, 'bump, I::Item>,
     replace_with: I,
+    // Unlike `Drain`, dropping a `Splice` can allocate from the `Bump`, so it
+    // must not be sent to another thread.
+    bump: PhantomData<&'bump Bump>,
 }
+
+/// `Splice` isn't `Send`, because dropping it can allocate from the `Bump`.
+///
+/// ```compile_fail,E0277
+/// use bumpalo::{collections::Vec, Bump};
+///
+/// let bump = Bump::new();
+/// let mut v = Vec::from_iter_in(0..4u64, &bump);
+/// let splice = v.splice(1..2, (0..100).filter(|_| true));
+///
+/// std::thread::scope(|s| {
+///     s.spawn(move || drop(splice));
+///     bump.alloc(0u64);
+/// });
+/// ```
+#[cfg(doctest)]
+fn _splice_is_not_send() {}
 
 impl<'a, 'bump, I: Iterator> Iterator for Splice<'a, 'bump, I> {
     type Item = I::Item;
