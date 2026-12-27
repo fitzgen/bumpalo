@@ -24,7 +24,10 @@ Released YYYY-MM-DD.
 
 ### Security
 
-* TODO (or remove section if none)
+* Restrict the unreleased `EmplaceSlice::as_uninit_mut` method to spare
+  capacity, preventing safe code from uninitializing live elements. Indices
+  into this mutable view now start after the initialized prefix; use
+  `as_mut_slice` to edit that prefix.
 
 --------------------------------------------------------------------------------
 

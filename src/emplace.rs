@@ -281,7 +281,12 @@ where
         }
     }
 
-    /// Get the full capacity as an exclusive slice of `MaybeUninit<T>`.
+    /// Get the spare capacity as an exclusive slice of `MaybeUninit<T>`.
+    ///
+    /// The returned slice starts after the initialized elements and has length
+    /// `self.capacity() - self.len()`. Use [`as_mut_slice`](Self::as_mut_slice)
+    /// to modify initialized elements. Writing spare slots does not change
+    /// `self.len()`.
     ///
     /// ## Example
     ///
@@ -295,12 +300,7 @@ where
     /// ```
     #[inline]
     pub fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<T>] {
-        unsafe {
-            slice::from_raw_parts_mut(
-                self.base_ptr().cast::<MaybeUninit<T>>(),
-                self.vec.capacity(),
-            )
-        }
+        self.vec.spare_capacity_mut()
     }
 
     /// Finalize this place, assuming all `self.capacity()` elements are
@@ -310,9 +310,11 @@ where
     ///
     /// # Safety
     ///
-    /// All `self.capacity()` elements must have been written (e.g. via
-    /// [`push`](EmplaceSlice::push) or manual writes to
-    /// [`as_uninit_mut`](EmplaceSlice::as_uninit_mut)).
+    /// All `self.capacity()` elements must have been written. Elements added
+    /// with [`push`](EmplaceSlice::push) and other appending methods are already
+    /// initialized. Initialize any remaining elements through
+    /// [`as_uninit_mut`](EmplaceSlice::as_uninit_mut), whose indices start after
+    /// the initialized prefix.
     ///
     /// ## Example
     ///
