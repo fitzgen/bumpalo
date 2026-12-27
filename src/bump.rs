@@ -423,13 +423,19 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
 
     /// Reset this allocator to the state captured in a `RawCheckpoint`.
     ///
-    /// This will deallocate any new chunks that have been allocated since the
-    /// checkpoint was taken, and reset the bump pointer to its position at the
-    /// time the checkpoint was taken.
+    /// If the checkpoint is in the current chunk, the bump pointer rewinds to
+    /// the checkpoint unless it has already been rewound farther. Otherwise,
+    /// the current chunk is emptied and retained for reuse. Only the chunks
+    /// between it and the checkpoint's chunk are freed. The bump pointer in
+    /// the checkpoint's chunk is left unchanged.
     ///
     /// # Safety
     ///
     /// The checkpoint must be associated with this `Bump`.
+    ///
+    /// No iterator returned by [`Bump::iter_allocated_chunks_raw`] on this
+    /// arena may be alive during the reset. The iterator may hold a pointer
+    /// to a chunk that the reset frees.
     ///
     /// Resetting to this checkpoint invalidates all other checkpoints taken
     /// after this one. Calling the `Bump::reset` method invalidates all
@@ -965,15 +971,18 @@ impl<const MIN_ALIGN: usize, A: Allocator> Bump<MIN_ALIGN, A> {
     ///
     /// This is an unsafe version of [`iter_allocated_chunks()`](Bump::iter_allocated_chunks),
     /// with the caller responsible for safe usage of the returned pointers as
-    /// well as ensuring that the iterator is not invalidated by new
-    /// allocations.
+    /// well as ensuring that allocations and checkpoint resets do not
+    /// invalidate the iterator.
     ///
     /// ## Safety
     ///
-    /// Allocations from this arena must not be performed while the returned
-    /// iterator is alive. If reading the chunk data (or casting to a reference)
-    /// the caller must ensure that there exist no mutable references to
-    /// previously allocated data.
+    /// While the returned iterator is alive, do not allocate from this arena
+    /// or call [`Bump::reset_to_raw_checkpoint`] on it. A reset can free a
+    /// chunk that the iterator has yet to visit.
+    ///
+    /// If reading the chunk data (or casting to a reference) the caller must
+    /// ensure that there exist no mutable references to previously allocated
+    /// data.
     ///
     /// In addition, all of the caveats when reading the chunk data from
     /// [`iter_allocated_chunks()`](Bump::iter_allocated_chunks) still apply.
