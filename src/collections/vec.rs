@@ -270,7 +270,7 @@ macro_rules! vec {
         $( v.push($x); )*
         v
     }};
-    (in $bump:expr; $($x:expr,)*) => (bumpalo::vec![in $bump; $($x),*])
+    (in $bump:expr; $($x:expr,)*) => ($crate::vec![in $bump; $($x),*])
 }
 
 /// A contiguous growable array type, written `Vec<'bump, T>` but pronounced 'vector'.
@@ -3047,5 +3047,22 @@ mod serialize {
             }
             seq.end()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The `vec!` macro must work even when the `bumpalo` crate name is not in
+    // scope, for example when the dependency is renamed in `Cargo.toml` or when
+    // the macro is invoked from inside this crate. Use `crate::vec!` here: in
+    // this unit-test context the bare `bumpalo` path is not available.
+    #[test]
+    fn vec_macro_trailing_comma_does_not_need_crate_name() {
+        let b = crate::Bump::new();
+        let v = crate::vec![in &b; 1, 2, 3,];
+        assert_eq!(v.as_slice(), &[1, 2, 3]);
+
+        let empty: crate::collections::Vec<'_, i32> = crate::vec![in &b;];
+        assert!(empty.is_empty());
     }
 }
