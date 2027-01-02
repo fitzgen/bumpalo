@@ -2873,12 +2873,12 @@ impl<'a, 'bump, T> Drain<'a, 'bump, T> {
         let vec = self.vec.as_mut();
         let range_start = vec.len;
         let range_end = self.tail_start;
-        let range_slice =
-            slice::from_raw_parts_mut(vec.as_mut_ptr().add(range_start), range_end - range_start);
 
-        for place in range_slice {
+        // The range can include spare capacity that was never initialized, so
+        // write through raw pointers instead of creating a `&mut [T]`.
+        for i in range_start..range_end {
             if let Some(new_item) = replace_with.next() {
-                ptr::write(place, new_item);
+                ptr::write(vec.as_mut_ptr().add(i), new_item);
                 vec.len += 1;
             } else {
                 return false;

@@ -243,6 +243,17 @@ fn test_extend_from_slices_copy() {
     assert_eq!(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], vec.as_slice());
 }
 
+#[test]
+fn splice_longer_than_tail() {
+    let bump = Bump::new();
+    let mut vec = Vec::with_capacity_in(8, &bump);
+    vec.extend_from_slice(&[1u8, 2, 3]);
+
+    // The new elements reach past the old tail into spare capacity.
+    vec.splice(1..2, [7, 8, 9]);
+    assert_eq!(vec.as_slice(), &[1, 7, 8, 9, 3]);
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn test_vec_write() {
