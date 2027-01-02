@@ -20,7 +20,9 @@ Released YYYY-MM-DD.
 
 ### Fixed
 
-* TODO (or remove section if none)
+* Fixed `Vec::splice` creating a reference to uninitialized memory when the new
+  elements reach past the old end of the vector.
+  [#377](https://github.com/fitzgen/bumpalo/issues/377)
 
 ### Security
 
